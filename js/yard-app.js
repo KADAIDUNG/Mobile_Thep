@@ -959,9 +959,7 @@ const YardApp = (function () {
                         : (t.zmmEnforced
                             ? `<span class="y-quota-badge ${rem > 0 ? 'warn' : 'ok'}">${used}/${t.maxAllowed}</span>`
                             : `<span class="y-quota-badge ok">${used} tờ</span>`);
-                    const zmmInfo = t.zmmEnforced
-                        ? `<div class="y-zmm-meta">ZMM07: <b>${fmt(t.zmmTotal)}</b> · Ô khác: <b>${fmt(t.otherBaysQty)}</b> · Còn xếp được: <b>${Math.max(0, rem)}</b></div>`
-                        : '';
+                    const zmmInfo = `<div class="y-zmm-meta">Trong chồng: <b>${fmt(used)} tờ</b></div>`;
                     return `<div class="y-type-card ${isOver ? 'is-over' : ''}" style="--seg:${t.color};">
                         <div class="y-type-top">
                             <span class="y-letter">${t.letter}</span>
