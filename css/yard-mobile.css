@@ -969,3 +969,31 @@ html, body {
 .y-other-inp-wrap {
   margin-top: 6px;
 }
+.y-alloc-extra-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.y-add-loc-btn {
+  border: 1.5px dashed #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.y-add-loc-btn:active { transform: scale(0.97); }
+.y-extra-del-btn {
+  border-color: #fecaca !important;
+  background: #fef2f2 !important;
+  color: #dc2626 !important;
+}

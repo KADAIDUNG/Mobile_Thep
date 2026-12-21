@@ -39,6 +39,7 @@ const YardApp = (function () {
     let activeAllocMaxQty = 0;
     let activeAllocMode = 'export'; // 'export' | 'import'
     let activeAllocMeta = {};
+    let allocExtraRowSeq = 0;
 
     // Tiến Độ Nhập Thép (Phiếu Nhập) state
     let importFilterMode = 'UNFINISHED';
@@ -1498,6 +1499,92 @@ const YardApp = (function () {
         return list;
     }
 
+    function getOccupiedYardBayOptionsHtml(includeEmpty = false, placeholder = '-- Chọn ô bãi --') {
+        const occMap = new Map();
+        (rawActualInvData || []).forEach(r => {
+            const loc = normalizeLocKey(r.location || '');
+            const q = parseFloat(r.qty) || 0;
+            if (!loc || q <= 0) return;
+            occMap.set(loc, roundQty((occMap.get(loc) || 0) + q, 3));
+        });
+
+        const stdBays = getAllYardBayIds();
+        const stdSet = new Set(stdBays.map(normalizeLocKey));
+        const opts = [`<option value="">${escapeHtml(placeholder)}</option>`];
+
+        stdBays.forEach(bId => {
+            const norm = normalizeLocKey(bId);
+            const occQty = occMap.get(norm) || 0;
+            if (!includeEmpty && occQty <= 0) return;
+            const bm = computeBayMetrics(getPlateItemsOfBay(bId));
+            const label = occQty > 0
+                ? `${bId} (${bm.totalPlates > 0 ? `${fmt(bm.totalPlates)} tờ · ${bm.heightM.toFixed(2)}m` : `${fmt(occQty)} tồn`})`
+                : `${bId} (Trống)`;
+            opts.push(`<option value="${escapeHtml(bId)}">${escapeHtml(label)}</option>`);
+        });
+
+        // Include any extra occupied locations not in standard 47 bays
+        Array.from(occMap.keys()).filter(l => !stdSet.has(l)).sort().forEach(extraLoc => {
+            const occQty = occMap.get(extraLoc) || 0;
+            opts.push(`<option value="${escapeHtml(extraLoc)}">${escapeHtml(extraLoc)} (${fmt(occQty)} tồn)</option>`);
+        });
+
+        return opts.join('');
+    }
+
+    function buildAllocExtraRowHtml(mode, includeEmpty = false) {
+        allocExtraRowSeq++;
+        const id = `yAllocExtraQty_${allocExtraRowSeq}`;
+        const ph = mode === 'import' ? '-- Chọn ô có thép xếp vào --' : '-- Chọn ô có thép xuất --';
+        const opts = getOccupiedYardBayOptionsHtml(includeEmpty, ph);
+        return `<div class="y-alloc-row y-alloc-extra-row" style="background:#eff6ff;border-color:#93c5fd;flex-wrap:wrap;">
+            <select class="y-select y-select-sm y-alloc-extra-loc" style="flex:1;min-width:155px;">${opts}</select>
+            <div class="y-stepper">
+                <input type="number" id="${id}" class="y-step-inp y-alloc-extra-qty" inputmode="decimal" placeholder="SL" oninput="YardApp.recalcAllocSheet()">
+                <button type="button" class="y-step-btn" style="font-size:0.68rem;width:auto;padding:0 7px;background:#fef3c7;color:#92400e;" onclick="YardApp.fillAllocRow('${id}', 0)">Đủ</button>
+                <button type="button" class="y-step-btn y-extra-del-btn" title="Xóa dòng" onclick="YardApp.removeAllocExtraRow(this)"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+        </div>`;
+    }
+
+    function addAllocExtraRow() {
+        const box = document.getElementById('yAllocExtraRows');
+        if (!box) return;
+        const includeEmpty = activeAllocMode === 'import' && !!document.getElementById('yAllocShowEmptyBays')?.checked;
+        box.insertAdjacentHTML('beforeend', buildAllocExtraRowHtml(activeAllocMode, includeEmpty));
+        recalcAllocSheet();
+    }
+
+    function removeAllocExtraRow(btnEl) {
+        const box = document.getElementById('yAllocExtraRows');
+        const row = btnEl ? btnEl.closest('.y-alloc-extra-row') : null;
+        if (!box || !row) return;
+        const rows = box.querySelectorAll('.y-alloc-extra-row');
+        if (rows.length <= 1) {
+            const sel = row.querySelector('.y-alloc-extra-loc');
+            const inp = row.querySelector('.y-alloc-extra-qty');
+            if (sel) sel.value = '';
+            if (inp) inp.value = '';
+        } else {
+            row.remove();
+        }
+        recalcAllocSheet();
+    }
+
+    function refreshAllocExtraDropdowns() {
+        const includeEmpty = activeAllocMode === 'import' && !!document.getElementById('yAllocShowEmptyBays')?.checked;
+        const ph = activeAllocMode === 'import'
+            ? (includeEmpty ? '-- Chọn ô bãi (cả ô trống) --' : '-- Chọn ô có thép xếp vào --')
+            : '-- Chọn ô có thép xuất --';
+        const optsHtml = getOccupiedYardBayOptionsHtml(includeEmpty, ph);
+        document.querySelectorAll('#yAllocExtraRows .y-alloc-extra-loc').forEach(sel => {
+            const prev = sel.value || '';
+            sel.innerHTML = optsHtml;
+            if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+            else sel.value = '';
+        });
+    }
+
     function buildImportGroups() {
         const groups = {};
         (rawImportPlanData || []).forEach(r => {
@@ -1841,18 +1928,16 @@ const YardApp = (function () {
             </div>`;
         });
 
-        // Dropdown chọn nhanh bất kỳ ô nào trong 47 ô bãi thép (hiện số tờ & chiều cao hiện tại)
-        const bayOpts = `<option value="">-- Chọn ô bãi xếp vào --</option>` + getAllYardBayIds().map(bId => {
-            const bm = computeBayMetrics(getPlateItemsOfBay(bId));
-            return `<option value="${escapeHtml(bId)}">${escapeHtml(bId)} (${bm.totalPlates > 0 ? `${fmt(bm.totalPlates)} tờ · ${bm.heightM.toFixed(2)}m` : 'Trống'})</option>`;
-        }).join('');
-
-        bodyHtml += `<div class="y-alloc-row" style="background:#eff6ff;border-color:#93c5fd;flex-wrap:wrap;">
-            <select id="yAllocBaySelect" class="y-select y-select-sm" style="flex:1;min-width:170px;">${bayOpts}</select>
-            <div class="y-stepper">
-                <input type="number" id="yAllocManualQty" class="y-step-inp" inputmode="decimal" placeholder="SL" oninput="YardApp.recalcAllocSheet()">
-                <button type="button" class="y-step-btn" style="font-size:0.68rem;width:auto;padding:0 7px;background:#fef3c7;color:#92400e;" onclick="YardApp.fillAllocRow('yAllocManualQty', 0)">Đủ</button>
-            </div>
+        // Multi-row dropdown chọn nhanh nhiều ô bãi (mặc định chỉ hiện các ô đang có thép)
+        bodyHtml += `<div id="yAllocExtraRows">${buildAllocExtraRowHtml('import', false)}</div>
+        <div class="y-alloc-extra-bar">
+            <button type="button" class="y-add-loc-btn" onclick="YardApp.addAllocExtraRow()">
+                <i class="fa-solid fa-plus"></i> Thêm vị trí
+            </button>
+            <label class="y-check-row" style="font-size:0.73rem;">
+                <input type="checkbox" id="yAllocShowEmptyBays" onchange="YardApp.refreshAllocExtraDropdowns()">
+                <span>Hiện cả ô trống</span>
+            </label>
         </div>`;
 
         document.getElementById('yAllocBody').innerHTML = bodyHtml;
@@ -2283,14 +2368,11 @@ const YardApp = (function () {
             bodyHtml += `<div class="y-card text-center y-help-text">Mã <b>${escapeHtml(it.code)}</b> hiện chưa có tồn trên bãi thực tế. Bạn có thể chọn ô xuất khác bên dưới:</div>`;
         }
 
-        const expBayOpts = `<option value="">-- Chọn ô bãi xuất khác --</option>` + getAllYardBayIds().map(bId => {
-            const bm = computeBayMetrics(getPlateItemsOfBay(bId));
-            return `<option value="${escapeHtml(bId)}">${escapeHtml(bId)} (${bm.totalPlates > 0 ? `${fmt(bm.totalPlates)} tờ · ${bm.heightM.toFixed(2)}m` : 'Trống'})</option>`;
-        }).join('');
-
-        bodyHtml += `<div class="y-alloc-row" style="background:#eff6ff;border-color:#93c5fd;flex-wrap:wrap;">
-            <select id="yAllocManualLocSelect" class="y-select y-select-sm" style="flex:1;min-width:170px;">${expBayOpts}</select>
-            <input type="number" id="yAllocManualQty" class="y-step-inp" inputmode="decimal" placeholder="SL" oninput="YardApp.recalcAllocSheet()">
+        bodyHtml += `<div id="yAllocExtraRows">${buildAllocExtraRowHtml('export', false)}</div>
+        <div class="y-alloc-extra-bar">
+            <button type="button" class="y-add-loc-btn" onclick="YardApp.addAllocExtraRow()">
+                <i class="fa-solid fa-plus"></i> Thêm vị trí
+            </button>
         </div>`;
 
         document.getElementById('yAllocBody').innerHTML = bodyHtml;
@@ -2329,9 +2411,10 @@ const YardApp = (function () {
         const inp = document.getElementById(id);
         if (!inp) return;
         let otherSum = 0;
-        document.querySelectorAll('.y-alloc-inp').forEach(el => { if (el !== inp) otherSum += parseFloat(el.value) || 0; });
-        const manQ = parseFloat(document.getElementById('yAllocManualQty')?.value) || 0;
-        const need = Math.max(0, roundQty(activeAllocMaxQty - otherSum - manQ, 3));
+        document.querySelectorAll('.y-alloc-inp, .y-alloc-extra-qty').forEach(el => {
+            if (el !== inp) otherSum += parseFloat(el.value) || 0;
+        });
+        const need = Math.max(0, roundQty(activeAllocMaxQty - otherSum, 3));
         inp.value = maxStock > 0 ? Math.min(need, maxStock) : need;
         recalcAllocSheet();
     }
@@ -2358,7 +2441,9 @@ const YardApp = (function () {
                 }
             }
         });
-        total += parseFloat(document.getElementById('yAllocManualQty')?.value) || 0;
+        document.querySelectorAll('.y-alloc-extra-qty').forEach(el => {
+            total += parseFloat(el.value) || 0;
+        });
         total = roundQty(total, 3);
         const selEl = document.getElementById('yAllocSelectedQty');
         const warnEl = document.getElementById('yAllocOverWarn');
@@ -2411,15 +2496,39 @@ const YardApp = (function () {
         }
     }
 
+    function collectAllocExtraRows() {
+        const extraMap = {};
+        let extraTotal = 0;
+        const rows = Array.from(document.querySelectorAll('#yAllocExtraRows .y-alloc-extra-row'));
+        for (let i = 0; i < rows.length; i++) {
+            const loc = normalizeLocKey(rows[i].querySelector('.y-alloc-extra-loc')?.value || '');
+            const qty = roundQty(parseFloat(rows[i].querySelector('.y-alloc-extra-qty')?.value) || 0, 3);
+            if (qty > 0 && !loc) {
+                return { error: 'Vui lòng chọn ô bãi cho tất cả dòng đã nhập SL!' };
+            }
+            if (qty > 0 && loc) {
+                extraMap[loc] = roundQty((extraMap[loc] || 0) + qty, 3);
+                extraTotal = roundQty(extraTotal + qty, 3);
+            }
+        }
+        return { error: null, extraMap, extraTotal };
+    }
+
     function confirmAllocSheet() {
+        const extraRes = collectAllocExtraRows();
+        if (extraRes.error) {
+            toast(extraRes.error, 'warning');
+            return;
+        }
+        const { extraMap, extraTotal } = extraRes;
+
         if (activeAllocMode === 'import') {
             const it = rawImportPlanData.find(r => r.uniqueKey === activeAllocKey);
             if (!it) { closeAllocSheet(); return; }
 
             let totalSel = 0;
             document.querySelectorAll('.y-alloc-inp').forEach(inp => { totalSel += parseFloat(inp.value) || 0; });
-            totalSel += parseFloat(document.getElementById('yAllocManualQty')?.value) || 0;
-            totalSel = roundQty(totalSel, 3);
+            totalSel = roundQty(totalSel + extraTotal, 3);
             if (totalSel > activeAllocMaxQty + 0.0001) {
                 const over = roundQty(totalSel - activeAllocMaxQty, 3);
                 if (!confirm(`Số lượng nhập (${fmt(totalSel)}) đang vượt SL phiếu nhập MB51 (+${fmt(over)}). Bạn vẫn muốn tiếp tục?`)) return;
@@ -2443,14 +2552,11 @@ const YardApp = (function () {
                 if (val > 0) locMap[loc] = roundQty((locMap[loc] || 0) + val, 3);
             });
 
-            const selBay = normalizeLocKey(document.getElementById('yAllocBaySelect')?.value || '');
-            const manQty = parseFloat(document.getElementById('yAllocManualQty')?.value) || 0;
-            if (manQty > 0) {
-                if (!selBay) { toast('Vui lòng chọn ô bãi để xếp thép vào!', 'warning'); return; }
-                additional += manQty;
-                locMap[selBay] = roundQty((locMap[selBay] || 0) + manQty, 3);
-                newAdds.push({ loc: selBay, code: it.code, name: it.name, project: it.project, batch: it.spec || '', delta: manQty });
-            }
+            Object.entries(extraMap).forEach(([selBay, q]) => {
+                additional = roundQty(additional + q, 3);
+                locMap[selBay] = roundQty((locMap[selBay] || 0) + q, 3);
+                newAdds.push({ loc: selBay, code: it.code, name: it.name, project: it.project, batch: it.spec || '', delta: q });
+            });
 
             prev.colO = Object.keys(locMap).map(l => `${l} (${locMap[l]})`).join(' | ');
             prev.progQty = roundQty(prev.progQty + additional, 3);
@@ -2483,18 +2589,13 @@ const YardApp = (function () {
                 }
             }
         }
-        const manLocCheck = normalizeLocKey(document.getElementById('yAllocManualLocSelect')?.value || '');
-        const manQtyCheck = parseFloat(document.getElementById('yAllocManualQty')?.value) || 0;
-        if (manQtyCheck > 0 && !manLocCheck) {
-            toast('Vui lòng chọn ô bãi xuất khác trong danh sách!', 'warning');
-            return;
-        }
-        totalSel = roundQty(totalSel + manQtyCheck, 3);
+        totalSel = roundQty(totalSel + extraTotal, 3);
 
-        if (manQtyCheck > 0 && manLocCheck) {
-            const hasInBay = getGroupedActualStockForCode(it.code).some(s => s.location === manLocCheck && s.qty > 0);
+        const codeBays = getGroupedActualStockForCode(it.code);
+        for (const [loc, q] of Object.entries(extraMap)) {
+            const hasInBay = codeBays.some(s => s.location === loc && s.qty > 0);
             if (!hasInBay) {
-                if (!confirm(`Ô ${manLocCheck} hiện có 0 tồn bãi cho mã ${it.code}. Bạn vẫn muốn ghi nhận xuất thủ công từ ô này?`)) return;
+                if (!confirm(`Ô ${loc} hiện có 0 tồn bãi cho mã ${it.code}. Bạn vẫn muốn ghi nhận xuất ${fmt(q)} từ ô này?`)) return;
             }
         }
         if (totalSel > activeAllocMaxQty + 0.0001) {
@@ -2520,14 +2621,11 @@ const YardApp = (function () {
             if (val > 0) locMap[loc] = roundQty((locMap[loc] || 0) + val, 3);
         });
 
-        const manLoc = manLocCheck;
-        const manQty = manQtyCheck;
-        if (manQty > 0) {
-            const finalLoc = manLoc || 'Chưa rõ';
-            additional += manQty;
-            locMap[finalLoc] = roundQty((locMap[finalLoc] || 0) + manQty, 3);
-            if (manLoc) newDeductions.push({ loc: finalLoc, code: it.code, batch: '', project: it.project || '', delta: manQty });
-        }
+        Object.entries(extraMap).forEach(([loc, q]) => {
+            additional = roundQty(additional + q, 3);
+            locMap[loc] = roundQty((locMap[loc] || 0) + q, 3);
+            newDeductions.push({ loc, code: it.code, batch: '', project: it.project || '', delta: q });
+        });
 
         const oldNotes = [];
         if (prev.colP) {
@@ -3209,7 +3307,7 @@ const YardApp = (function () {
         openSteelPicker, closeSteelPicker, onPickerProjChange, onPickerThickChange, onPickerAvailChange, renderSteelPickerResults, pickMasterBatch,
         setImportFilter, setImportDateFilter, setImportProjectFilter, onImportQuickPick, renderImportList, openImportDetail, closeImportDetail, filterImportItems, onImportNoteSelect, onImportNoteChange, openImportAllocSheet, requestSaveImport,
         setTicketFilter, setTicketDateFilter, setTicketProjectFilter, onTicketQuickPick, renderTicketList, openTicketDetail, closeTicketDetail, filterTicketItems, onTicketColOSelect, onTicketColOChange,
-        openAllocSheet, closeAllocSheet, stepAlloc, fillAllocRow, recalcAllocSheet, confirmAllocSheet, requestSaveProgress,
+        openAllocSheet, closeAllocSheet, stepAlloc, fillAllocRow, recalcAllocSheet, confirmAllocSheet, addAllocExtraRow, removeAllocExtraRow, refreshAllocExtraDropdowns, requestSaveProgress,
         setDiffFilter, copyDiffZaloReport, copyBayZaloReport,
         openTransferSheet, closeTransferSheet, onTransferChange, stepTransferQty, fillTransferAll, confirmTransferSheet,
         openMb51History, closeMb51History, setMb51Scope,
