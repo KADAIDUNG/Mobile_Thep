@@ -962,12 +962,6 @@ const YardApp = (function () {
                     const zmmInfo = t.zmmEnforced
                         ? `<div class="y-zmm-meta">ZMM07: <b>${fmt(t.zmmTotal)}</b> · Ô khác: <b>${fmt(t.otherBaysQty)}</b> · Còn xếp được: <b>${Math.max(0, rem)}</b></div>`
                         : '';
-                    const mb = getMb51Stats(t.tpl.code, t.tpl.batch);
-                    const mbText = rawTransData.length > 0
-                        ? (mb.count > 0
-                            ? `MB51: <b class="text-emerald">+${fmt(mb.inQty)}</b> / <b class="text-danger">−${fmt(mb.outQty)}</b> / Net <b>${fmt(mb.netQty)}</b>`
-                            : `MB51: <span style="color:#b45309;">Chưa có phát sinh</span>`)
-                        : `MB51: Chưa tải`;
                     return `<div class="y-type-card ${isOver ? 'is-over' : ''}" style="--seg:${t.color};">
                         <div class="y-type-top">
                             <span class="y-letter">${t.letter}</span>
@@ -981,12 +975,6 @@ const YardApp = (function () {
                                 ${zmmInfo}
                             </div>
                             ${qBadge}
-                        </div>
-                        <div class="y-mb51-strip">
-                            <span>${mbText}</span>
-                            <button type="button" class="y-mb51-btn" onclick="YardApp.openMb51History('${escapeJsStr(t.tpl.code)}', '${escapeJsStr(t.tpl.batch || '')}', '${escapeJsStr(t.tpl.name || '')}')">
-                                <i class="fa-solid fa-clock-rotate-left"></i> MB51
-                            </button>
                         </div>
                         <div class="y-counter-bar">
                             <button type="button" class="y-cnt-btn" onclick="YardApp.addPlates(${i}, 1)">+1</button>
