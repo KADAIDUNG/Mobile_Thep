@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#dc2626">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="DDC Nhập Bãi">
+  <title>DDC Bãi Thép · Nhập &amp; Kiểm Kê Mobile</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="./icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <script>
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(function () {});
+    }
+  </script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="css/yard-mobile.css?v=20261221_v7">
+</head>
+<body>
+  <div class="y-app">
+    <!-- Top Sticky Header -->
+    <header class="y-header">
+      <div class="y-brand">
+        <img src="./icons/icon-192.png" alt="DDC" class="y-logo">
+        <div>
+          <div class="y-title">DDC Nhập Bãi <span class="y-pill-tag">MOBILE</span></div>
+          <div class="y-sub"><span class="y-dot syncing" id="yConnDot"></span><span id="yConnText">Đang tải Google Sheet...</span></div>
+        </div>
+      </div>
+      <div class="y-header-actions">
+        <button type="button" id="yHeaderDiffBtn" class="y-diff-pill" style="display:none;" onclick="YardApp.switchTab('diff')">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <span id="yHeaderDiffCnt">0</span>
+        </button>
+        <button type="button" class="y-icon-btn" id="btnYardSync" onclick="YardApp.refreshData(true)" title="Đồng bộ Google Sheet">
+          <i class="fa-solid fa-rotate"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- Offline Indicator Banner -->
+    <div id="yOfflineBanner" class="y-offline-banner" style="display:none;">
+      <i class="fa-solid fa-wifi"></i>
+      <span>Đang Offline — Đếm thép tự động lưu nháp trên máy</span>
+    </div>
+
+    <main class="y-main">
+      <!-- ==================== TAB 1: SƠ ĐỒ BÃI THÉP 2D ==================== -->
+      <section id="viewMap" class="y-view is-active">
+        <div class="y-search-bar">
+          <div class="y-map-filter-row">
+            <select id="yMapProjFilter" class="y-select y-select-sm" onchange="YardApp.onMapProjChange()">
+              <option value="">Dự án (Tất cả)</option>
+            </select>
+            <select id="yMapSteelFilter" class="y-select y-select-sm" onchange="YardApp.renderYardMap()">
+              <option value="">Độ dày / Mã thép (Tất cả)</option>
+            </select>
+          </div>
+          <div id="yMapMatchBar" class="y-match-bar" style="display:none;"></div>
+        </div>
+
+        <div class="y-kpi-row">
+          <div class="y-kpi-card">
+            <small>Ô Có Hàng</small>
+            <strong id="yKpiOccupied" class="y-mono">0 / 46</strong>
+          </div>
+          <div class="y-kpi-card">
+            <small>Tổng Tờ Bãi</small>
+            <strong id="yKpiPlates" class="y-mono text-brand">0</strong>
+          </div>
+          <div class="y-kpi-card">
+            <small>Vượt &gt;2.2m</small>
+            <strong id="yKpiDanger" class="y-mono text-danger">0</strong>
+          </div>
+        </div>
+
+        <div class="y-legend-strip">
+          <span><i class="y-leg-dot safe"></i>0–1.5m</span>
+          <span><i class="y-leg-dot warn"></i>1.5–2.2m</span>
+          <span><i class="y-leg-dot danger"></i>&gt;2.2m</span>
+          <span><i class="y-leg-dot empty"></i>Trống</span>
+        </div>
+
+        <!-- 2D Interactive Yard Grid matching 3D Layout -->
+        <div class="y-map-shell">
+          <div class="y-map-col-heads">
+            <div>DÃY B2</div>
+            <div>DÃY B1</div>
+            <div class="is-aisle">4M</div>
+            <div>DÃY A1</div>
+            <div>DÃY A2</div>
+          </div>
+          <div id="yYardGrid" class="y-yard-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW CHI TIẾT Ô & ĐẾM NHẬP 1 TAY ==================== -->
+      <section id="viewBay" class="y-view">
+        <div class="y-bay-topbar">
+          <button type="button" class="y-back-btn" onclick="YardApp.closeBayEditor()">
+            <i class="fa-solid fa-arrow-left"></i> Sơ Đồ Bãi
+          </button>
+          <div class="y-bay-id-pill y-mono" id="yBayTitlePill">Ô A1-1</div>
+          <button type="button" class="y-btn-primary y-btn-sm" onclick="YardApp.openSteelPicker()">
+            <i class="fa-solid fa-plus"></i> Thêm Thép
+          </button>
+        </div>
+
+        <div id="yBayDraftBanner" class="y-draft-banner" style="display:none;"></div>
+        <div id="yBayOverAlert" class="y-over-alert" style="display:none;"></div>
+        <div id="yBayMb51Warn" class="y-mb51-warn" style="display:none;"></div>
+
+        <div class="y-card y-bay-hero" id="yBayHero"></div>
+
+        <!-- 1-Hand Quick Actions (Bay Transfer & Zalo Report) -->
+        <div class="y-bay-quick-actions">
+          <button type="button" class="y-qa-btn is-transfer" onclick="YardApp.openTransferSheet()">
+            <i class="fa-solid fa-right-left"></i> Chuyển Ô
+          </button>
+          <button type="button" class="y-qa-btn is-zalo" onclick="YardApp.copyBayZaloReport()">
+            <i class="fa-solid fa-share-nodes"></i> Copy Zalo
+          </button>
+        </div>
+
+        <!-- Active Steel Types Palette (1-Hand Counter) -->
+        <div class="y-sec-head">
+          <span><i class="fa-solid fa-boxes-stacked text-brand"></i> Các loại thép trong ô (bấm để xếp lên đỉnh)</span>
+        </div>
+        <div id="yBayPalette" class="y-palette"></div>
+
+        <!-- Visual Stack List (Top to Bottom STT) -->
+        <div class="y-sec-head mt-3">
+          <span><i class="fa-solid fa-layer-group text-amber"></i> Thứ tự chồng thép (ĐỈNH → ĐÁY STT #1)</span>
+          <button type="button" class="y-link-danger" onclick="YardApp.clearBayStack()">Xóa hết</button>
+        </div>
+        <div id="yBayStackBar" class="y-stack-bar"></div>
+        <div id="yBayStackList" class="y-stack-list"></div>
+      </section>
+
+      <!-- ==================== TAB 2: NHẬP THÉP (PHIẾU NHẬP KHO) ==================== -->
+      <section id="viewImport" class="y-view">
+        <div class="y-search-bar">
+          <select id="yImportQuickSelect" class="y-select" onchange="YardApp.onImportQuickPick(this.value)">
+            <option value="">-- Chọn nhanh phiếu nhập --</option>
+          </select>
+          <div class="y-filter-pills" id="yImportFilterPills">
+            <button type="button" class="y-fpill is-active" data-status="UNFINISHED" onclick="YardApp.setImportFilter('UNFINISHED', this)">Đang nhập</button>
+            <button type="button" class="y-fpill" data-status="COMPLETED" onclick="YardApp.setImportFilter('COMPLETED', this)">Hoàn thành</button>
+            <button type="button" class="y-fpill" data-status="OVER" onclick="YardApp.setImportFilter('OVER', this)">Nhập dư</button>
+            <button type="button" class="y-fpill" data-status="ALL" onclick="YardApp.setImportFilter('ALL', this)">Tất cả</button>
+          </div>
+          <div class="y-date-proj-bar">
+            <div class="y-date-pills" id="yImportDatePills">
+              <button type="button" class="y-dpill" data-date="TODAY" onclick="YardApp.setImportDateFilter('TODAY', this)">Hôm nay</button>
+              <button type="button" class="y-dpill" data-date="7D" onclick="YardApp.setImportDateFilter('7D', this)">7 ngày</button>
+              <button type="button" class="y-dpill is-active" data-date="ALL" onclick="YardApp.setImportDateFilter('ALL', this)">Tất cả</button>
+            </div>
+            <select id="yImportProjectFilter" class="y-proj-select" onchange="YardApp.setImportProjectFilter(this.value)">
+              <option value="">Dự án (Tất cả)</option>
+            </select>
+          </div>
+        </div>
+        <div id="yImportCountLbl" class="y-list-meta">Đang tải phiếu nhập thép...</div>
+        <div id="yImportList" class="y-ticket-list"></div>
+      </section>
+
+      <!-- ==================== VIEW CHI TIẾT PHIẾU NHẬP THÉP ==================== -->
+      <section id="viewImportDetail" class="y-view">
+        <div class="y-bay-topbar">
+          <button type="button" class="y-back-btn" onclick="YardApp.closeImportDetail()">
+            <i class="fa-solid fa-arrow-left"></i> Phiếu Nhập
+          </button>
+          <div class="y-bay-id-pill y-mono" id="yImportTitlePill">Phiếu Nhập</div>
+        </div>
+        <div id="yImportDraftBanner" class="y-draft-banner" style="display:none;"></div>
+        <div class="y-card y-bay-hero" id="yImportHero"></div>
+        <div class="y-search-bar">
+          <select id="yImportItemSelect" class="y-select y-select-sm" onchange="YardApp.filterImportItems()">
+            <option value="">Lọc nhanh mã thép trong phiếu (Tất cả)</option>
+          </select>
+        </div>
+        <div id="yImportItems" class="y-ticket-items"></div>
+      </section>
+
+      <!-- ==================== TAB 3: TIẾN ĐỘ CẤP THÉP ==================== -->
+      <section id="viewProgress" class="y-view">
+        <div class="y-search-bar">
+          <select id="yTicketQuickSelect" class="y-select" onchange="YardApp.onTicketQuickPick(this.value)">
+            <option value="">-- Chọn nhanh phiếu cấp --</option>
+          </select>
+          <div class="y-filter-pills" id="yTicketFilterPills">
+            <button type="button" class="y-fpill is-active" data-status="UNFINISHED" onclick="YardApp.setTicketFilter('UNFINISHED', this)">Đang cấp</button>
+            <button type="button" class="y-fpill" data-status="COMPLETED" onclick="YardApp.setTicketFilter('COMPLETED', this)">Hoàn thành</button>
+            <button type="button" class="y-fpill" data-status="OVER" onclick="YardApp.setTicketFilter('OVER', this)">Cấp dư</button>
+            <button type="button" class="y-fpill" data-status="ALL" onclick="YardApp.setTicketFilter('ALL', this)">Tất cả</button>
+          </div>
+          <div class="y-date-proj-bar">
+            <div class="y-date-pills" id="yTicketDatePills">
+              <button type="button" class="y-dpill" data-date="TODAY" onclick="YardApp.setTicketDateFilter('TODAY', this)">Hôm nay</button>
+              <button type="button" class="y-dpill" data-date="7D" onclick="YardApp.setTicketDateFilter('7D', this)">7 ngày</button>
+              <button type="button" class="y-dpill is-active" data-date="ALL" onclick="YardApp.setTicketDateFilter('ALL', this)">Tất cả</button>
+            </div>
+            <select id="yTicketProjectFilter" class="y-proj-select" onchange="YardApp.setTicketProjectFilter(this.value)">
+              <option value="">Dự án (Tất cả)</option>
+            </select>
+          </div>
+        </div>
+        <div id="yTicketCountLbl" class="y-list-meta">Đang tải phiếu cấp thép...</div>
+        <div id="yTicketList" class="y-ticket-list"></div>
+      </section>
+
+      <!-- ==================== VIEW CHI TIẾT PHIẾU CẤP THÉP ==================== -->
+      <section id="viewTicket" class="y-view">
+        <div class="y-bay-topbar">
+          <button type="button" class="y-back-btn" onclick="YardApp.closeTicketDetail()">
+            <i class="fa-solid fa-arrow-left"></i> Phiếu Cấp
+          </button>
+          <div class="y-bay-id-pill y-mono" id="yTicketTitlePill">Phiếu</div>
+        </div>
+        <div id="yTicketDraftBanner" class="y-draft-banner" style="display:none;"></div>
+        <div class="y-card y-bay-hero" id="yTicketHero"></div>
+        <div class="y-search-bar">
+          <select id="yTicketItemSelect" class="y-select y-select-sm" onchange="YardApp.filterTicketItems()">
+            <option value="">Lọc nhanh mã thép trong phiếu (Tất cả)</option>
+          </select>
+        </div>
+        <div id="yTicketItems" class="y-ticket-items"></div>
+      </section>
+
+      <!-- ==================== TAB 4: ĐỐI CHIẾU 3 CHIỀU ZMM07 · MB51 · TỒN BÃI ==================== -->
+      <section id="viewDiff" class="y-view">
+        <div class="y-card">
+          <div class="y-diff-head-row">
+            <div class="y-card-title" style="margin-bottom:0;"><i class="fa-solid fa-shield-halved text-brand"></i> Đối Chiếu ZMM07 · MB51 · Bãi</div>
+            <button type="button" class="y-zalo-mini-btn" onclick="YardApp.copyDiffZaloReport()">
+              <i class="fa-solid fa-share-nodes"></i> Copy Zalo
+            </button>
+          </div>
+          <p class="y-help-text mt-1">So sánh 3 chiều giữa tồn SAP <b>ZMM07</b>, phát sinh <b>MB51</b> và <b>Tồn Bãi</b> thực tế. Bấm vào ô để điều chỉnh hoặc xem lịch sử MB51.</p>
+          <div class="y-kpi-row y-diff-kpi-row" style="margin-bottom:8px;">
+            <div class="y-kpi-card">
+              <small>Vượt ZMM</small>
+              <strong id="yDiffKpiOver" class="y-mono text-danger">0</strong>
+            </div>
+            <div class="y-kpi-card">
+              <small>Chưa Xếp Bãi</small>
+              <strong id="yDiffKpiUnplaced" class="y-mono text-amber">0</strong>
+            </div>
+            <div class="y-kpi-card">
+              <small>Lệch MB51</small>
+              <strong id="yDiffKpiMb51" class="y-mono" style="color:var(--y-sky);">0</strong>
+            </div>
+          </div>
+          <div class="y-filter-pills" id="yDiffFilterPills" style="margin-top:0;">
+            <button type="button" class="y-fpill is-active" data-diff="OVER_ZMM" onclick="YardApp.setDiffFilter('OVER_ZMM', this)">Vượt ZMM</button>
+            <button type="button" class="y-fpill" data-diff="UNPLACED" onclick="YardApp.setDiffFilter('UNPLACED', this)">Chưa xếp bãi</button>
+            <button type="button" class="y-fpill" data-diff="MB51_DIFF" onclick="YardApp.setDiffFilter('MB51_DIFF', this)">Lệch MB51</button>
+            <button type="button" class="y-fpill" data-diff="ALL" onclick="YardApp.setDiffFilter('ALL', this)">Tất cả</button>
+          </div>
+        </div>
+        <div id="yDiffList"></div>
+      </section>
+
+      <!-- ==================== TAB 3: CÀI ĐẶT & CÀI APP ==================== -->
+      <section id="viewSettings" class="y-view">
+        <div class="y-card">
+          <div class="y-card-title"><i class="fa-solid fa-mobile-screen-button text-brand"></i> Cài App Ra Màn Hình Chính</div>
+          <p class="y-help-text">Cài đặt như ứng dụng di động độc lập để anh em kho mở 1 chạm đi kiểm kê &amp; nhập thép trực tiếp ngoài bãi.</p>
+          <button type="button" id="btnInstallYardPwa" class="y-btn-primary w-100" style="display:none;" onclick="YardApp.triggerInstallPwa()">
+            <i class="fa-solid fa-download"></i> Cài Đặt Ứng Dụng Ngay
+          </button>
+          <div class="y-install-guide">
+            <div><strong><i class="fa-brands fa-apple"></i> iPhone (Safari):</strong> Bấm <b>Chia sẻ</b> → <b>Thêm vào Màn hình chính</b>.</div>
+            <div class="mt-1"><strong><i class="fa-brands fa-android"></i> Android (Chrome):</strong> Bấm menu <b>⋮</b> → <b>Cài đặt ứng dụng</b>.</div>
+          </div>
+        </div>
+
+        <div class="y-card">
+          <div class="y-card-title"><i class="fa-solid fa-table text-brand"></i> Kết Nối Google Sheet Live</div>
+          <p class="y-help-text">Đồng bộ trực tiếp vào sheet <b>"tồn kho thực tế"</b> — mọi thay đổi tự động hiện ngay trên <b>Kho 3D</b>.</p>
+          <input type="url" id="yApiUrlInput" class="y-input y-mono" placeholder="https://script.google.com/macros/s/.../exec">
+          <button type="button" class="y-btn-primary w-100 mt-2" onclick="YardApp.saveApiUrl()">
+            <i class="fa-solid fa-link"></i> Lưu &amp; Đồng Bộ Lại
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Sticky Save Bar (Visible in Bay Editor when modified) -->
+    <div id="yStickySaveBar" class="y-sticky-save" style="display:none;">
+      <div class="y-sticky-info">
+        <strong id="yDirtySummary">Có thay đổi chưa lưu</strong>
+        <small>Đồng bộ thẳng Sheet "tồn kho thực tế" &amp; Kho 3D</small>
+      </div>
+      <button type="button" id="btnSaveBay" class="y-btn-save" onclick="YardApp.requestSaveBay()">
+        <i class="fa-solid fa-floppy-disk"></i> Lưu Ô
+      </button>
+    </div>
+
+    <!-- Bottom Tab Navigation -->
+    <nav class="y-bottom-nav y-nav-5" id="yBottomNav">
+      <button type="button" class="y-nav-item is-active" data-tab="map" onclick="YardApp.switchTab('map')">
+        <i class="fa-solid fa-border-all"></i>
+        <span>Sơ Đồ Bãi</span>
+      </button>
+      <button type="button" class="y-nav-item" data-tab="import" onclick="YardApp.switchTab('import')">
+        <i class="fa-solid fa-truck-ramp-box"></i>
+        <span>Nhập Thép</span>
+        <span class="y-nav-badge y-badge-sky" id="yNavImportBadge" style="display:none;">0</span>
+      </button>
+      <button type="button" class="y-nav-item" data-tab="progress" onclick="YardApp.switchTab('progress')">
+        <i class="fa-solid fa-clipboard-list"></i>
+        <span>Cấp Thép</span>
+        <span class="y-nav-badge y-badge-amber" id="yNavProgBadge" style="display:none;">0</span>
+      </button>
+      <button type="button" class="y-nav-item" data-tab="diff" onclick="YardApp.switchTab('diff')">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <span>Lệch ZMM</span>
+        <span class="y-nav-badge" id="yNavDiffBadge" style="display:none;">0</span>
+      </button>
+      <button type="button" class="y-nav-item" data-tab="settings" onclick="YardApp.switchTab('settings')">
+        <i class="fa-solid fa-sliders"></i>
+        <span>Cài Đặt</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Bottom Sheet: Chọn Thép Từ ZMM07 + Bấm 1 Chạm Chọn Lô -->
+  <div id="yPickerBackdrop" class="y-sheet-backdrop" onclick="YardApp.closeSteelPicker()"></div>
+  <div id="yPickerSheet" class="y-sheet y-sheet-tall" aria-hidden="true">
+    <div class="y-sheet-handle"></div>
+    <div class="y-sheet-head">
+      <div>
+        <div class="y-sheet-eyebrow">DANH MỤC TỒN KHO ZMM07</div>
+        <h3 class="y-sheet-title">Tìm Thép &amp; Bấm 1 Chạm Chọn Lô</h3>
+      </div>
+      <button type="button" class="y-sheet-close" onclick="YardApp.closeSteelPicker()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="y-picker-controls">
+      <div class="y-picker-row y-picker-row-eq">
+        <select id="yPickerProjSel" class="y-select y-select-sm" onchange="YardApp.onPickerProjChange()">
+          <option value="">Dự án (Tất cả)</option>
+        </select>
+        <select id="yPickerThickSel" class="y-select y-select-sm" onchange="YardApp.onPickerThickChange()">
+          <option value="">Độ dày (Tất cả)</option>
+        </select>
+      </div>
+      <div style="margin-bottom:7px;">
+        <select id="yPickerSteelSel" class="y-select y-select-sm" onchange="YardApp.renderSteelPickerResults()">
+          <option value="">Chọn Thép (Tất cả mã khớp)</option>
+        </select>
+      </div>
+      <label class="y-check-row">
+        <input type="checkbox" id="yPickerOnlyAvail" checked onchange="YardApp.onPickerAvailChange()">
+        <span>Chỉ hiện mã còn tồn ZMM07 chưa xếp hết</span>
+      </label>
+    </div>
+    <div id="yPickerResults" class="y-sheet-body"></div>
+  </div>
+
+  <!-- Bottom Sheet: Chọn Vị Trí Xuất Kho & Trừ Tồn Thực Tế -->
+  <div id="yAllocBackdrop" class="y-sheet-backdrop" onclick="YardApp.closeAllocSheet()"></div>
+  <div id="yAllocSheet" class="y-sheet y-sheet-tall" aria-hidden="true">
+    <div class="y-sheet-handle"></div>
+    <div class="y-sheet-head">
+      <div>
+        <div class="y-sheet-eyebrow" id="yAllocEyebrow">XUẤT KHO &amp; TRỪ TỒN THỰC TẾ</div>
+        <h3 class="y-sheet-title" id="yAllocTitle">-</h3>
+      </div>
+      <button type="button" class="y-sheet-close" onclick="YardApp.closeAllocSheet()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="y-alloc-summary">
+      <div>
+        <small>Yêu cầu còn lại</small>
+        <strong id="yAllocReqQty" class="y-mono text-amber">0</strong>
+      </div>
+      <div style="text-align:right;">
+        <small id="yAllocSelectedLbl">Tổng xuất đã chọn</small>
+        <strong id="yAllocSelectedQty" class="y-mono text-emerald">0</strong>
+      </div>
+    </div>
+    <div id="yAllocContextStrip" class="y-alloc-context" style="display:none;"></div>
+    <div id="yAllocOverWarn" class="y-alloc-warn" style="display:none;">
+      <i class="fa-solid fa-triangle-exclamation"></i> Số lượng đang vượt mức yêu cầu!
+    </div>
+    <div id="yAllocAmberWarn" class="y-alloc-amber-warn" style="display:none;"></div>
+    <div id="yAllocBody" class="y-sheet-body"></div>
+    <div class="y-sheet-foot">
+      <button type="button" class="y-btn-ghost" onclick="YardApp.closeAllocSheet()">Hủy</button>
+      <button type="button" id="yAllocConfirmBtn" class="y-btn-primary flex-1" onclick="YardApp.confirmAllocSheet()">
+        <i class="fa-solid fa-check"></i> Xác Nhận Xuất &amp; Trừ Tồn
+      </button>
+    </div>
+  </div>
+
+  <!-- Bottom Sheet: Chuyển Ô (Bay-to-Bay Transfer) -->
+  <div id="yTransferBackdrop" class="y-sheet-backdrop" onclick="YardApp.closeTransferSheet()"></div>
+  <div id="yTransferSheet" class="y-sheet y-sheet-tall" aria-hidden="true">
+    <div class="y-sheet-handle"></div>
+    <div class="y-sheet-head">
+      <div>
+        <div class="y-sheet-eyebrow">CHUYỂN Ô BÃI THÉP · ĐỒNG BỘ 2 Ô</div>
+        <h3 class="y-sheet-title" id="yTransferTitle">Chuyển Thép Sang Ô Khác</h3>
+      </div>
+      <button type="button" class="y-sheet-close" onclick="YardApp.closeTransferSheet()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="yTransferBody" class="y-sheet-body"></div>
+    <div class="y-sheet-foot">
+      <button type="button" class="y-btn-ghost" onclick="YardApp.closeTransferSheet()">Hủy</button>
+      <button type="button" id="yTransferConfirmBtn" class="y-btn-primary flex-1" onclick="YardApp.confirmTransferSheet()">
+        <i class="fa-solid fa-right-left"></i> Xác Nhận Chuyển Ô
+      </button>
+    </div>
+  </div>
+
+  <!-- Bottom Sheet: Lịch Sử Giao Dịch MB51 -->
+  <div id="yMb51Backdrop" class="y-sheet-backdrop" onclick="YardApp.closeMb51History()"></div>
+  <div id="yMb51Sheet" class="y-sheet y-sheet-tall" aria-hidden="true">
+    <div class="y-sheet-handle"></div>
+    <div class="y-sheet-head">
+      <div>
+        <div class="y-sheet-eyebrow">LỊCH SỬ PHÁT SINH SAP MB51</div>
+        <h3 class="y-sheet-title" id="yMb51Title">-</h3>
+      </div>
+      <button type="button" class="y-sheet-close" onclick="YardApp.closeMb51History()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="yMb51HeadExtra" class="y-mb51-head-extra"></div>
+    <div id="yMb51Body" class="y-sheet-body"></div>
+  </div>
+
+  <!-- PIN Security Sheet -->
+  <div id="yPinBackdrop" class="y-sheet-backdrop" onclick="YardApp.closePinModal()"></div>
+  <div id="yPinSheet" class="y-sheet" aria-hidden="true">
+    <div class="y-sheet-handle"></div>
+    <div class="y-sheet-head">
+      <div>
+        <div class="y-sheet-eyebrow">XÁC THỰC QUYỀN LƯU</div>
+        <h3 class="y-sheet-title">Nhập Mã PIN Thủ Kho</h3>
+      </div>
+      <button type="button" class="y-sheet-close" onclick="YardApp.closePinModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="y-sheet-body text-center">
+      <p class="y-help-text">Chỉ cần nhập 1 lần trong phiên làm việc để lưu lên Google Sheet.</p>
+      <input type="password" id="yPinInput" class="y-pin-input" inputmode="numeric" placeholder="•••" onkeydown="if(event.key==='Enter') YardApp.verifyPinAndSave()">
+      <div id="yPinError" class="y-pin-err" style="display:none;"><i class="fa-solid fa-circle-exclamation"></i> Mã PIN không chính xác!</div>
+    </div>
+    <div class="y-sheet-foot">
+      <button type="button" class="y-btn-ghost" onclick="YardApp.closePinModal()">Hủy</button>
+      <button type="button" class="y-btn-primary flex-1" onclick="YardApp.verifyPinAndSave()">
+        <i class="fa-solid fa-unlock-keyhole"></i> Xác Nhận &amp; Lưu
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="yToastWrap" class="y-toast-wrap"></div>
+
+  <script src="js/config.js?v=20261221_v7"></script>
+  <script src="js/utils.js?v=20261221_v7"></script>
+  <script src="js/api.js?v=20261221_v7"></script>
+  <script src="js/yard-app.js?v=20261221_v7"></script>
+</body>
+</html>
