@@ -875,32 +875,6 @@ const YardApp = (function () {
         rawHeightM = roundQty(rawHeightM, 2);
         const heat = getHeatInfo(rawHeightM);
 
-        // Over-ZMM07 alert box inside bay
-        const overItems = bayTypes.map((t, i) => {
-            const used = bayUsed(i);
-            const over = (t.zmmEnforced && used > t.maxAllowed) ? (used - t.maxAllowed) : 0;
-            return { t, used, over };
-        }).filter(x => x.over > 0);
-
-        const alertEl = document.getElementById('yBayOverAlert');
-        if (alertEl) {
-            if (overItems.length > 0) {
-                alertEl.style.display = 'block';
-                alertEl.innerHTML = `<div class="y-over-alert-title"><i class="fa-solid fa-triangle-exclamation"></i>CẢNH BÁO VƯỢT TỒN ZMM07 (${overItems.length} loại thép):</div>` +
-                    overItems.map(({ t, used, over }) => `<div class="y-over-row">
-                        <div><strong>${escapeHtml(t.tpl.code)}</strong> · ${escapeHtml(t.tpl.name)} <small>(Lô ${escapeHtml(t.tpl.batch || '-')})</small></div>
-                        <div>ZMM07: <b>${fmt(t.zmmTotal)}</b> · Ô này: <b>${used}</b> <span class="y-over-badge">Lệch +${over}</span></div>
-                    </div>`).join('') +
-                    `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(220,38,38,0.25);">
-                        <button type="button" class="y-trim-zmm-btn" onclick="YardApp.trimBayToZmm07()">
-                            <i class="fa-solid fa-scissors"></i> Trừ phần dư về đúng ZMM07
-                        </button>
-                    </div>`;
-            } else {
-                alertEl.style.display = 'none';
-            }
-        }
-
         // Non-blocking MB51 cross-check amber warning box
         const mb51WarnEl = document.getElementById('yBayMb51Warn');
         if (mb51WarnEl) {
