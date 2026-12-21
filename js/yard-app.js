@@ -53,10 +53,11 @@ const YardApp = (function () {
     // Lịch sử MB51 Sheet state
     let mb51SheetState = { code: '', batch: '', name: '', sameBatchOnly: true };
 
-    // Bay-to-Bay Transfer state
+    // Bay-to-Bay Transfer & Quick Clear state
     let pendingTransferPayload = null;
+    let pendingQuickClearPayload = null;
 
-    let pendingPinSaveTarget = 'bay'; // 'bay' | 'progress' | 'import' | 'transfer'
+    let pendingPinSaveTarget = 'bay'; // 'bay' | 'progress' | 'import' | 'transfer' | 'quickClear'
 
     function isHeaderLeakRow(r) {
         const code = String(r && r.code ? r.code : '').trim().toLowerCase();
@@ -889,7 +890,12 @@ const YardApp = (function () {
                     overItems.map(({ t, used, over }) => `<div class="y-over-row">
                         <div><strong>${escapeHtml(t.tpl.code)}</strong> · ${escapeHtml(t.tpl.name)} <small>(Lô ${escapeHtml(t.tpl.batch || '-')})</small></div>
                         <div>ZMM07: <b>${fmt(t.zmmTotal)}</b> · Ô này: <b>${used}</b> <span class="y-over-badge">Lệch +${over}</span></div>
-                    </div>`).join('');
+                    </div>`).join('') +
+                    `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(220,38,38,0.25);">
+                        <button type="button" class="y-trim-zmm-btn" onclick="YardApp.trimBayToZmm07()">
+                            <i class="fa-solid fa-scissors"></i> Trừ phần dư về đúng ZMM07
+                        </button>
+                    </div>`;
             } else {
                 alertEl.style.display = 'none';
             }
@@ -1152,6 +1158,179 @@ const YardApp = (function () {
         bayRuns = [];
         markDirty();
         renderBayEditor();
+    }
+
+    function trimBayToZmm07() {
+        if (!activeBayId) return;
+        let trimmedTotal = 0;
+        bayTypes.forEach((t, tIdx) => {
+            if (!t.zmmEnforced) return;
+            const used = bayUsed(tIdx);
+            let excess = used - t.maxAllowed;
+            if (excess <= 0) return;
+            for (let j = bayRuns.length - 1; j >= 0 && excess > 0; j--) {
+                if (bayRuns[j].t !== tIdx) continue;
+                const take = Math.min(bayRuns[j].n, excess);
+                bayRuns[j].n -= take;
+                excess -= take;
+                trimmedTotal += take;
+            }
+        });
+        if (trimmedTotal <= 0) {
+            toast('Ô hiện không có phần dư vượt ZMM07.', 'info');
+            return;
+        }
+        mergeRuns();
+        markDirty();
+        renderBayEditor();
+        toast(`Đã trừ ${fmt(trimmedTotal)} tờ dư về đúng trần ZMM07 — bấm Lưu ${activeBayId} để đồng bộ Sheet!`, 'success');
+    }
+
+    // ==================== XUẤT NHANH / CLEAR TỒN Ô ====================
+    function openQuickClearSheet() {
+        if (!activeBayId) return;
+        if (isDirty) {
+            toast(`Vui lòng bấm Lưu ${activeBayId} trước khi Xuất Nhanh để tránh mất dữ liệu đang đếm!`, 'warning');
+            return;
+        }
+        const availTypes = bayTypes.map((t, i) => ({ t, i, used: bayUsed(i) })).filter(x => x.used > 0);
+        if (availTypes.length === 0) {
+            toast(`Ô ${activeBayId} đang trống — không có thép tồn để xuất nhanh.`, 'warning');
+            return;
+        }
+        document.getElementById('yQuickClearTitle').textContent = `Xuất Nhanh / Clear Ô ${activeBayId}`;
+        document.getElementById('yQuickClearBody').innerHTML = availTypes.map(({ t, i, used }) => `
+            <div class="y-alloc-row">
+                <div style="min-width:0;flex:1;">
+                    <div class="y-mono" style="font-weight:800;font-size:0.82rem;color:#0f172a;">${escapeHtml(t.tpl.code)} · ${t.thick}mm</div>
+                    <div style="font-size:0.71rem;color:#475569;">Lô: <b>${escapeHtml(t.tpl.batch || '-')}</b>${t.tpl.project ? ` · ${escapeHtml(t.tpl.project)}` : ''}</div>
+                    <div style="font-size:0.71rem;color:#059669;font-weight:700;">Hiện có: <b>${fmt(used)} tờ</b></div>
+                </div>
+                <div class="y-stepper">
+                    <button type="button" class="y-step-btn" onclick="YardApp.stepQuickClear(${i}, -1)">−</button>
+                    <input type="number" id="yQcInp_${i}" class="y-step-inp y-qc-inp" inputmode="decimal" data-tidx="${i}" data-max="${used}" min="0" max="${used}" value="0" oninput="YardApp.recalcQuickClear()">
+                    <button type="button" class="y-step-btn" onclick="YardApp.stepQuickClear(${i}, 1)">+</button>
+                    <button type="button" class="y-step-btn" style="font-size:0.68rem;width:auto;padding:0 7px;background:#fee2e2;color:#b91c1c;border-color:#fca5a5;" onclick="YardApp.fillQuickClearRow(${i})">Hết (${used})</button>
+                </div>
+            </div>
+        `).join('');
+
+        recalcQuickClear();
+        document.getElementById('yQuickClearBackdrop').classList.add('is-open');
+        const sh = document.getElementById('yQuickClearSheet');
+        sh.classList.add('is-open');
+        sh.setAttribute('aria-hidden', 'false');
+    }
+
+    function closeQuickClearSheet() {
+        document.getElementById('yQuickClearBackdrop').classList.remove('is-open');
+        const sh = document.getElementById('yQuickClearSheet');
+        sh.classList.remove('is-open');
+        sh.setAttribute('aria-hidden', 'true');
+    }
+
+    function stepQuickClear(tIdx, d) {
+        const inp = document.getElementById(`yQcInp_${tIdx}`);
+        if (!inp) return;
+        const max = parseFloat(inp.getAttribute('data-max')) || 0;
+        const next = Math.min(max, Math.max(0, roundQty((parseFloat(inp.value) || 0) + d, 3)));
+        inp.value = next;
+        recalcQuickClear();
+    }
+
+    function fillQuickClearRow(tIdx) {
+        const inp = document.getElementById(`yQcInp_${tIdx}`);
+        if (!inp) return;
+        inp.value = inp.getAttribute('data-max') || '0';
+        recalcQuickClear();
+    }
+
+    function fillQuickClearAll() {
+        document.querySelectorAll('.y-qc-inp').forEach(inp => {
+            inp.value = inp.getAttribute('data-max') || '0';
+        });
+        recalcQuickClear();
+    }
+
+    function recalcQuickClear() {
+        let total = 0;
+        document.querySelectorAll('.y-qc-inp').forEach(inp => {
+            const max = parseFloat(inp.getAttribute('data-max')) || 0;
+            let val = parseFloat(inp.value) || 0;
+            if (val > max) { val = max; inp.value = max; }
+            if (val < 0) { val = 0; inp.value = 0; }
+            total += val;
+        });
+        total = roundQty(total, 3);
+        const totEl = document.getElementById('yQuickClearTotal');
+        if (totEl) totEl.textContent = `${fmt(total)} tờ`;
+    }
+
+    function confirmQuickClear() {
+        if (!activeBayId) return;
+        const items = [];
+        let total = 0;
+        document.querySelectorAll('.y-qc-inp').forEach(inp => {
+            const tIdx = parseInt(inp.getAttribute('data-tidx'), 10);
+            const max = parseFloat(inp.getAttribute('data-max')) || 0;
+            const qty = Math.min(max, Math.max(0, roundQty(parseFloat(inp.value) || 0, 3)));
+            const t = bayTypes[tIdx];
+            if (t && qty > 0) {
+                items.push({ tpl: { ...t.tpl }, qty });
+                total = roundQty(total + qty, 3);
+            }
+        });
+        if (items.length === 0 || total <= 0) {
+            toast('Vui lòng chọn số lượng cần xuất/clear (hoặc bấm Hết / Clear Toàn Bộ Ô)!', 'warning');
+            return;
+        }
+        pendingQuickClearPayload = { loc: activeBayId, items, total };
+        closeQuickClearSheet();
+        pendingPinSaveTarget = 'quickClear';
+        if (isPinAuthenticated) { executeQuickClear(); return; }
+        openPinModal();
+    }
+
+    async function executeQuickClear() {
+        if (!pendingQuickClearPayload) return;
+        const { loc, items, total } = pendingQuickClearPayload;
+        const normLoc = normalizeLocKey(loc);
+
+        // Deduct from TOP (end) of stack in rawActualInvData
+        items.forEach(({ tpl, qty }) => {
+            const targetKey = itemKey(tpl);
+            let rem = qty;
+            for (let i = rawActualInvData.length - 1; i >= 0 && rem > 0.0001; i--) {
+                const row = rawActualInvData[i];
+                if (normalizeLocKey(row.location) !== normLoc || itemKey(row) !== targetKey) continue;
+                const curQ = parseFloat(row.qty) || 0;
+                if (curQ <= 0) continue;
+                const take = Math.min(curQ, rem);
+                const nextQ = roundQty(curQ - take, 3);
+                if (nextQ <= 0.0001) rawActualInvData.splice(i, 1);
+                else row.qty = nextQ;
+                rem = roundQty(rem - take, 3);
+            }
+        });
+
+        const bayAllRows = rawActualInvData.filter(r => normalizeLocKey(r.location) === normLoc);
+        try {
+            const res = await SteelAPI.postAction('saveActualInvAction', {
+                payload: { op: 'syncBay', syncLocs: [{ loc: normLoc, items: bayAllRows }] }
+            });
+            pendingQuickClearPayload = null;
+            clearDraft('bays', normLoc);
+            await persistCache();
+            openBay(normLoc, true);
+            populateMapFilters();
+            renderYardMap();
+            renderDiffTab();
+            toast(res.mode === 'LIVE'
+                ? `Đã xuất nhanh / clear ${fmt(total)} tờ khỏi Ô ${normLoc} lên Google Sheet!`
+                : `Đã xuất nhanh / clear ${fmt(total)} tờ khỏi Ô ${normLoc} cục bộ!`, 'success');
+        } catch (err) {
+            toast('Xuất nhanh / Clear thất bại: ' + err.message, 'danger');
+        }
     }
 
     // ==================== BOTTOM SHEET: TÌM THÉP ZMM07 & CHỌN LÔ 1 CHẠM (DROPDOWN) ====================
@@ -2969,6 +3148,7 @@ const YardApp = (function () {
             if (pendingPinSaveTarget === 'progress') executeSaveProgress();
             else if (pendingPinSaveTarget === 'import') executeSaveImport();
             else if (pendingPinSaveTarget === 'transfer') executeTransferBay();
+            else if (pendingPinSaveTarget === 'quickClear') executeQuickClear();
             else executeSaveBay();
         } else {
             document.getElementById('yPinError').style.display = 'block';
@@ -3064,7 +3244,8 @@ const YardApp = (function () {
 
     return {
         switchTab, refreshData, clearMapSearch, onMapProjChange, renderYardMap,
-        openBay, closeBayEditor, addPlates, addCustomPlates, adjustRun, moveRun, removeRun, clearBayStack,
+        openBay, closeBayEditor, addPlates, addCustomPlates, adjustRun, moveRun, removeRun, clearBayStack, trimBayToZmm07,
+        openQuickClearSheet, closeQuickClearSheet, stepQuickClear, fillQuickClearRow, fillQuickClearAll, recalcQuickClear, confirmQuickClear,
         openSteelPicker, closeSteelPicker, onPickerProjChange, onPickerThickChange, onPickerAvailChange, renderSteelPickerResults, pickMasterBatch,
         setImportFilter, setImportDateFilter, setImportProjectFilter, onImportQuickPick, renderImportList, openImportDetail, closeImportDetail, filterImportItems, onImportNoteSelect, onImportNoteChange, openImportAllocSheet, requestSaveImport,
         setTicketFilter, setTicketDateFilter, setTicketProjectFilter, onTicketQuickPick, renderTicketList, openTicketDetail, closeTicketDetail, filterTicketItems, onTicketColOSelect, onTicketColOChange,

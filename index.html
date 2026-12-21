@@ -21,7 +21,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="css/yard-mobile.css?v=20261221_v7">
+  <link rel="stylesheet" href="css/yard-mobile.css?v=20261221_v8">
 </head>
 <body>
   <div class="y-app">
@@ -119,8 +119,11 @@
 
         <div class="y-card y-bay-hero" id="yBayHero"></div>
 
-        <!-- 1-Hand Quick Actions (Bay Transfer & Zalo Report) -->
+        <!-- 1-Hand Quick Actions (Quick Clear, Bay Transfer & Zalo Report) -->
         <div class="y-bay-quick-actions">
+          <button type="button" class="y-qa-btn is-quickclear" onclick="YardApp.openQuickClearSheet()">
+            <i class="fa-solid fa-bolt"></i> Xuất Nhanh
+          </button>
           <button type="button" class="y-qa-btn is-transfer" onclick="YardApp.openTransferSheet()">
             <i class="fa-solid fa-right-left"></i> Chuyển Ô
           </button>
@@ -400,6 +403,35 @@
     </div>
   </div>
 
+  <!-- Bottom Sheet: Xuất Nhanh / Clear Tồn Ô -->
+  <div id="yQuickClearBackdrop" class="y-sheet-backdrop" onclick="YardApp.closeQuickClearSheet()"></div>
+  <div id="yQuickClearSheet" class="y-sheet y-sheet-tall" aria-hidden="true">
+    <div class="y-sheet-handle"></div>
+    <div class="y-sheet-head">
+      <div>
+        <div class="y-sheet-eyebrow">XUẤT NHANH · CLEAR TỒN SHEET THỰC TẾ</div>
+        <h3 class="y-sheet-title" id="yQuickClearTitle">Xuất Nhanh / Clear Ô</h3>
+      </div>
+      <button type="button" class="y-sheet-close" onclick="YardApp.closeQuickClearSheet()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="y-qc-summary">
+      <div>
+        <small>Tổng SL sẽ xuất/clear</small>
+        <strong id="yQuickClearTotal" class="y-mono text-danger">0 tờ</strong>
+      </div>
+      <button type="button" class="y-qc-all-btn" onclick="YardApp.fillQuickClearAll()">
+        <i class="fa-solid fa-broom"></i> Clear Toàn Bộ Ô
+      </button>
+    </div>
+    <div id="yQuickClearBody" class="y-sheet-body"></div>
+    <div class="y-sheet-foot">
+      <button type="button" class="y-btn-ghost" onclick="YardApp.closeQuickClearSheet()">Hủy</button>
+      <button type="button" id="yQuickClearConfirmBtn" class="y-btn-primary flex-1" onclick="YardApp.confirmQuickClear()">
+        <i class="fa-solid fa-bolt"></i> Xác Nhận Xuất / Clear
+      </button>
+    </div>
+  </div>
+
   <!-- Bottom Sheet: Chuyển Ô (Bay-to-Bay Transfer) -->
   <div id="yTransferBackdrop" class="y-sheet-backdrop" onclick="YardApp.closeTransferSheet()"></div>
   <div id="yTransferSheet" class="y-sheet y-sheet-tall" aria-hidden="true">
@@ -462,9 +494,9 @@
   <!-- Toast Container -->
   <div id="yToastWrap" class="y-toast-wrap"></div>
 
-  <script src="js/config.js?v=20261221_v7"></script>
-  <script src="js/utils.js?v=20261221_v7"></script>
-  <script src="js/api.js?v=20261221_v7"></script>
-  <script src="js/yard-app.js?v=20261221_v7"></script>
+  <script src="js/config.js?v=20261221_v8"></script>
+  <script src="js/utils.js?v=20261221_v8"></script>
+  <script src="js/api.js?v=20261221_v8"></script>
+  <script src="js/yard-app.js?v=20261221_v8"></script>
 </body>
 </html>
