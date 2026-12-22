@@ -16,6 +16,7 @@ let masterItemsData = [];
 const YardApp = (function () {
     const TIER_COLORS = ['#0284c7', '#ea580c', '#7c3aed', '#059669', '#db2777', '#d97706', '#2563eb', '#65a30d', '#c026d3', '#0d9488'];
     const DRAFT_STORAGE_KEY = 'DDC_YARD_DRAFTS_V1';
+    const CUSTOM_LOCS_KEY = 'DDC_YARD_CUSTOM_LOCS_V1';
 
     let activeTab = 'map';
     let previousTab = 'map';
@@ -1499,6 +1500,29 @@ const YardApp = (function () {
         return list;
     }
 
+    function getSavedCustomLocs() {
+        try {
+            const raw = localStorage.getItem(CUSTOM_LOCS_KEY);
+            const arr = raw ? JSON.parse(raw) : [];
+            return Array.isArray(arr) ? arr.map(normalizeLocKey).filter(Boolean) : [];
+        } catch (_) {
+            return [];
+        }
+    }
+
+    function rememberCustomLoc(loc) {
+        const norm = normalizeLocKey(loc || '');
+        if (!norm) return false;
+        const stdSet = new Set(getAllYardBayIds().map(normalizeLocKey));
+        if (stdSet.has(norm)) return false;
+        const cur = getSavedCustomLocs();
+        if (cur.includes(norm)) return false;
+        cur.push(norm);
+        cur.sort();
+        try { localStorage.setItem(CUSTOM_LOCS_KEY, JSON.stringify(cur)); } catch (_) {}
+        return true;
+    }
+
     function getOccupiedYardBayOptionsHtml(includeEmpty = false, placeholder = '-- Chọn ô bãi --') {
         const occMap = new Map();
         (rawActualInvData || []).forEach(r => {
@@ -1510,12 +1534,14 @@ const YardApp = (function () {
 
         const stdBays = getAllYardBayIds();
         const stdSet = new Set(stdBays.map(normalizeLocKey));
+        const listed = new Set();
         const opts = [`<option value="">${escapeHtml(placeholder)}</option>`];
 
         stdBays.forEach(bId => {
             const norm = normalizeLocKey(bId);
             const occQty = occMap.get(norm) || 0;
             if (!includeEmpty && occQty <= 0) return;
+            listed.add(norm);
             const bm = computeBayMetrics(getPlateItemsOfBay(bId));
             const label = occQty > 0
                 ? `${bId} (${bm.totalPlates > 0 ? `${fmt(bm.totalPlates)} tờ · ${bm.heightM.toFixed(2)}m` : `${fmt(occQty)} tồn`})`
@@ -1525,10 +1551,19 @@ const YardApp = (function () {
 
         // Include any extra occupied locations not in standard 47 bays
         Array.from(occMap.keys()).filter(l => !stdSet.has(l)).sort().forEach(extraLoc => {
+            listed.add(extraLoc);
             const occQty = occMap.get(extraLoc) || 0;
             opts.push(`<option value="${escapeHtml(extraLoc)}">${escapeHtml(extraLoc)} (${fmt(occQty)} tồn)</option>`);
         });
 
+        // Include previously recorded custom locations
+        getSavedCustomLocs().forEach(customLoc => {
+            if (listed.has(customLoc)) return;
+            listed.add(customLoc);
+            opts.push(`<option value="${escapeHtml(customLoc)}">${escapeHtml(customLoc)} (Vị trí đã lưu)</option>`);
+        });
+
+        opts.push(`<option value="__CUSTOM__">✏️ Nhập vị trí mới (nhập tay)...</option>`);
         return opts.join('');
     }
 
@@ -1538,13 +1573,27 @@ const YardApp = (function () {
         const ph = mode === 'import' ? '-- Chọn ô có thép xếp vào --' : '-- Chọn ô có thép xuất --';
         const opts = getOccupiedYardBayOptionsHtml(includeEmpty, ph);
         return `<div class="y-alloc-row y-alloc-extra-row" style="background:#eff6ff;border-color:#93c5fd;flex-wrap:wrap;">
-            <select class="y-select y-select-sm y-alloc-extra-loc" style="flex:1;min-width:155px;">${opts}</select>
+            <select class="y-select y-select-sm y-alloc-extra-loc" style="flex:1;min-width:155px;" onchange="YardApp.onAllocExtraLocChange(this)">${opts}</select>
             <div class="y-stepper">
                 <input type="number" id="${id}" class="y-step-inp y-alloc-extra-qty" inputmode="decimal" placeholder="SL" oninput="YardApp.recalcAllocSheet()">
                 <button type="button" class="y-step-btn" style="font-size:0.68rem;width:auto;padding:0 7px;background:#fef3c7;color:#92400e;" onclick="YardApp.fillAllocRow('${id}', 0)">Đủ</button>
                 <button type="button" class="y-step-btn y-extra-del-btn" title="Xóa dòng" onclick="YardApp.removeAllocExtraRow(this)"><i class="fa-solid fa-xmark"></i></button>
             </div>
+            <input type="text" class="y-input y-input-sm y-alloc-extra-custom" style="display:none;width:100%;margin-top:6px;" placeholder="Nhập tên vị trí mới (VD: BÃI PHỤ 1)...">
         </div>`;
+    }
+
+    function onAllocExtraLocChange(selEl) {
+        const row = selEl ? selEl.closest('.y-alloc-extra-row') : null;
+        const customInp = row ? row.querySelector('.y-alloc-extra-custom') : null;
+        if (!customInp) return;
+        if (selEl.value === '__CUSTOM__') {
+            customInp.style.display = 'block';
+            customInp.focus();
+        } else {
+            customInp.style.display = 'none';
+            customInp.value = '';
+        }
     }
 
     function addAllocExtraRow() {
@@ -1563,8 +1612,10 @@ const YardApp = (function () {
         if (rows.length <= 1) {
             const sel = row.querySelector('.y-alloc-extra-loc');
             const inp = row.querySelector('.y-alloc-extra-qty');
+            const customInp = row.querySelector('.y-alloc-extra-custom');
             if (sel) sel.value = '';
             if (inp) inp.value = '';
+            if (customInp) { customInp.value = ''; customInp.style.display = 'none'; }
         } else {
             row.remove();
         }
@@ -2349,16 +2400,14 @@ const YardApp = (function () {
 
         Object.keys(allocMap).forEach((loc, idx) => {
             if (shown.has(loc)) return;
-            const savedOldVal = savedAllocMap[loc] || 0;
             bodyHtml += `<div class="y-alloc-row" id="yAllocOldRow_${idx}">
                 <div style="min-width:0;flex:1;">
                     <div class="y-mono" style="font-weight:800;font-size:0.86rem;"><i class="fa-solid fa-location-dot text-brand"></i> ${escapeHtml(loc)}</div>
-                    <div style="font-size:0.7rem;color:#64748b;">Đã chọn trước đó (Tối đa: <b>${fmt(savedOldVal)}</b>)</div>
-                    <div class="y-neg-err-msg" style="display:none;"></div>
+                    <div style="font-size:0.7rem;color:#64748b;">Vị trí đã chọn (nhập tay)</div>
                 </div>
                 <div class="y-stepper">
                     <button type="button" class="y-step-btn" onclick="YardApp.stepAlloc('yAllocOld_${idx}', -1)">−</button>
-                    <input type="number" id="yAllocOld_${idx}" class="y-step-inp y-alloc-inp" inputmode="decimal" data-loc="${escapeHtml(loc)}" data-batch="" data-project="" data-max-stock="${savedOldVal}" value="${allocMap[loc]}" oninput="YardApp.recalcAllocSheet()">
+                    <input type="number" id="yAllocOld_${idx}" class="y-step-inp y-alloc-inp" inputmode="decimal" data-loc="${escapeHtml(loc)}" data-batch="" data-project="" value="${allocMap[loc]}" oninput="YardApp.recalcAllocSheet()">
                     <button type="button" class="y-step-btn" onclick="YardApp.stepAlloc('yAllocOld_${idx}', 1)">+</button>
                 </div>
             </div>`;
@@ -2498,20 +2547,25 @@ const YardApp = (function () {
 
     function collectAllocExtraRows() {
         const extraMap = {};
+        const customLocs = new Set();
         let extraTotal = 0;
         const rows = Array.from(document.querySelectorAll('#yAllocExtraRows .y-alloc-extra-row'));
         for (let i = 0; i < rows.length; i++) {
-            const loc = normalizeLocKey(rows[i].querySelector('.y-alloc-extra-loc')?.value || '');
+            const selVal = rows[i].querySelector('.y-alloc-extra-loc')?.value || '';
+            const isCustom = selVal === '__CUSTOM__';
+            const rawLoc = isCustom ? (rows[i].querySelector('.y-alloc-extra-custom')?.value || '') : selVal;
+            const loc = normalizeLocKey(rawLoc);
             const qty = roundQty(parseFloat(rows[i].querySelector('.y-alloc-extra-qty')?.value) || 0, 3);
             if (qty > 0 && !loc) {
-                return { error: 'Vui lòng chọn ô bãi cho tất cả dòng đã nhập SL!' };
+                return { error: isCustom ? 'Vui lòng nhập tên vị trí mới!' : 'Vui lòng chọn ô bãi cho tất cả dòng đã nhập SL!' };
             }
             if (qty > 0 && loc) {
                 extraMap[loc] = roundQty((extraMap[loc] || 0) + qty, 3);
                 extraTotal = roundQty(extraTotal + qty, 3);
+                if (isCustom) customLocs.add(loc);
             }
         }
-        return { error: null, extraMap, extraTotal };
+        return { error: null, extraMap, extraTotal, customLocs };
     }
 
     function confirmAllocSheet() {
@@ -2520,7 +2574,11 @@ const YardApp = (function () {
             toast(extraRes.error, 'warning');
             return;
         }
-        const { extraMap, extraTotal } = extraRes;
+        const { extraMap, extraTotal, customLocs } = extraRes;
+        const newlyRecorded = [];
+        customLocs.forEach(loc => {
+            if (rememberCustomLoc(loc)) newlyRecorded.push(loc);
+        });
 
         if (activeAllocMode === 'import') {
             const it = rawImportPlanData.find(r => r.uniqueKey === activeAllocKey);
@@ -2564,6 +2622,9 @@ const YardApp = (function () {
             importDrafts.set(activeAllocKey, prev);
             if (activeImportKey) scheduleDraftSave('imports', activeImportKey, { entries: Array.from(importDrafts.entries()) });
 
+            if (newlyRecorded.length > 0) {
+                toast(`Đã ghi nhận vị trí mới: ${newlyRecorded.join(', ')}`, 'info');
+            }
             closeAllocSheet();
             renderImportDetail(activeImportKey);
             return;
@@ -2593,6 +2654,7 @@ const YardApp = (function () {
 
         const codeBays = getGroupedActualStockForCode(it.code);
         for (const [loc, q] of Object.entries(extraMap)) {
+            if (customLocs.has(loc)) continue; // Vị trí mới nhập tay: tự ghi nhận mượt mà
             const hasInBay = codeBays.some(s => s.location === loc && s.qty > 0);
             if (!hasInBay) {
                 if (!confirm(`Ô ${loc} hiện có 0 tồn bãi cho mã ${it.code}. Bạn vẫn muốn ghi nhận xuất ${fmt(q)} từ ô này?`)) return;
@@ -2638,6 +2700,9 @@ const YardApp = (function () {
         ticketDrafts.set(activeAllocKey, prev);
         if (activeTicketKey) scheduleDraftSave('tickets', activeTicketKey, { entries: Array.from(ticketDrafts.entries()) });
 
+        if (newlyRecorded.length > 0) {
+            toast(`Đã ghi nhận vị trí mới ${newlyRecorded.join(', ')}`, 'info');
+        }
         closeAllocSheet();
         renderTicketDetail(activeTicketKey);
     }
@@ -3307,7 +3372,7 @@ const YardApp = (function () {
         openSteelPicker, closeSteelPicker, onPickerProjChange, onPickerThickChange, onPickerAvailChange, renderSteelPickerResults, pickMasterBatch,
         setImportFilter, setImportDateFilter, setImportProjectFilter, onImportQuickPick, renderImportList, openImportDetail, closeImportDetail, filterImportItems, onImportNoteSelect, onImportNoteChange, openImportAllocSheet, requestSaveImport,
         setTicketFilter, setTicketDateFilter, setTicketProjectFilter, onTicketQuickPick, renderTicketList, openTicketDetail, closeTicketDetail, filterTicketItems, onTicketColOSelect, onTicketColOChange,
-        openAllocSheet, closeAllocSheet, stepAlloc, fillAllocRow, recalcAllocSheet, confirmAllocSheet, addAllocExtraRow, removeAllocExtraRow, refreshAllocExtraDropdowns, requestSaveProgress,
+        openAllocSheet, closeAllocSheet, stepAlloc, fillAllocRow, recalcAllocSheet, confirmAllocSheet, onAllocExtraLocChange, addAllocExtraRow, removeAllocExtraRow, refreshAllocExtraDropdowns, requestSaveProgress,
         setDiffFilter, copyDiffZaloReport, copyBayZaloReport,
         openTransferSheet, closeTransferSheet, onTransferChange, stepTransferQty, fillTransferAll, confirmTransferSheet,
         openMb51History, closeMb51History, setMb51Scope,
