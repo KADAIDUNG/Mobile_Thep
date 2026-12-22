@@ -2856,11 +2856,13 @@ const YardApp = (function () {
             return;
         }
         list.innerHTML = filtered.slice(0, 120).map(d => {
-            const cardCls = d.isOverZmm ? '' : (d.isUnplaced ? 'is-unplaced' : 'is-mb51');
+            const zmmDiff = roundQty(d.bayQty - d.zmmTotal, 3);
+            const cardCls = zmmDiff > 0.001 ? '' : (zmmDiff < -0.001 ? 'is-unplaced' : 'is-mb51');
             let badgeHtml = '';
-            if (d.isOverZmm) badgeHtml = `<span class="y-over-badge">Vượt +${fmt(d.diff)}</span>`;
-            else if (d.isUnplaced) badgeHtml = `<span class="y-status-badge pending">Chưa xếp ${fmt(d.unplacedQty)}</span>`;
-            else badgeHtml = `<span class="y-status-badge" style="background:#e0f2fe;color:#0369a1;">Lệch MB51</span>`;
+            if (zmmDiff > 0.001) badgeHtml = `<span class="y-over-badge">Lệch +${fmt(zmmDiff)}</span>`;
+            else if (zmmDiff < -0.001) badgeHtml = `<span class="y-status-badge pending">Lệch -${fmt(Math.abs(zmmDiff))}</span>`;
+            else if (d.isMb51Diff) badgeHtml = `<span class="y-status-badge" style="background:#e0f2fe;color:#0369a1;">Lệch MB51</span>`;
+            else badgeHtml = `<span class="y-status-badge done">Khớp ZMM</span>`;
 
             const mbNetTxt = d.mb51.count > 0
                 ? `<span class="text-emerald">+${fmt(d.mb51.inQty)}</span> / <span class="text-danger">−${fmt(d.mb51.outQty)}</span> / <b>${fmt(d.mb51.netQty)}</b>`
@@ -2910,8 +2912,10 @@ const YardApp = (function () {
         if (top.length > 0) {
             lines.push(`--- Chi tiết (${top.length} mã đầu) ---`);
             top.forEach((d, idx) => {
+                const zmmDiff = roundQty(d.bayQty - d.zmmTotal, 3);
+                const diffSign = zmmDiff > 0.001 ? `+${fmt(zmmDiff)}` : (zmmDiff < -0.001 ? `-${fmt(Math.abs(zmmDiff))}` : '0');
                 const baysStr = d.bays.map(([l, q]) => `${l}(${fmt(q)})`).join(', ') || 'Chưa có ô';
-                lines.push(`${idx + 1}. ${d.code} | Lô ${d.batch || '-'} | ZMM:${fmt(d.zmmTotal)} · Bãi:${fmt(d.bayQty)} · MB51:${fmt(d.mb51.netQty)} | ${baysStr}`);
+                lines.push(`${idx + 1}. ${d.code} | Lô ${d.batch || '-'} | ZMM:${fmt(d.zmmTotal)} · Bãi:${fmt(d.bayQty)} (Lệch ${diffSign}) · MB51:${fmt(d.mb51.netQty)} | ${baysStr}`);
             });
         }
         const ok = await copyTextToClipboard(lines.join('\n'));
