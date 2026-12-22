@@ -299,6 +299,10 @@ const YardApp = (function () {
         return `${String(it.code || '').trim().toUpperCase()}|${String(it.batch || '').trim().toUpperCase()}|${normProjKey(it.project)}`;
     }
 
+    function codeBatchKey(it) {
+        return `${String(it.code || '').trim().toUpperCase()}|${String(it.batch || '').trim().toUpperCase()}`;
+    }
+
     function steelGroupKey(m) {
         return `${String(m.code || '').trim().toUpperCase()}|${String(m.name || '').trim().toUpperCase()}|${normProjKey(m.project)}`;
     }
@@ -322,12 +326,8 @@ const YardApp = (function () {
         if (!enforced || !item || !item.code) {
             return { enforced: false, found: true, zmmTotal: Infinity, allocatedAll: 0, allocatedOtherBays: 0, maxForBay: Infinity, unit: 'Tấm' };
         }
-        let zmmRows = rawInvData.filter(r => zmmMatches(r, item, true));
-        let matchProj = true;
-        if (zmmRows.length === 0) {
-            zmmRows = rawInvData.filter(r => zmmMatches(r, item, false));
-            matchProj = false;
-        }
+        // Gộp tổng ZMM07 & Tồn Bãi theo (Mã VT + Lô) trên TẤT CẢ dự án dùng chung loại thép này
+        const zmmRows = rawInvData.filter(r => zmmMatches(r, item, false));
         let zmmTotal = 0;
         let unit = 'Tấm';
         zmmRows.forEach(r => {
@@ -342,7 +342,7 @@ const YardApp = (function () {
         let allocatedAll = 0;
         let allocatedOtherBays = 0;
         rawActualInvData.forEach(r => {
-            if (!zmmMatches(r, item, matchProj)) return;
+            if (!zmmMatches(r, item, false)) return;
             const q = parseFloat(r.qty) || 0;
             if (q <= 0) return;
             allocatedAll += q;
@@ -492,14 +492,15 @@ const YardApp = (function () {
     function computeThreeWayReconciliation() {
         const grouped = new Map();
         const ensure = (r) => {
-            const k = itemKey(r);
+            // Gộp theo (Mã VT + Lô) trên tất cả các dự án dùng chung
+            const k = codeBatchKey(r);
             if (!grouped.has(k)) {
                 grouped.set(k, {
                     key: k,
                     code: String(r.code || '').trim(),
                     name: String(r.name || '').trim(),
                     batch: String(r.batch || '').trim(),
-                    project: String(r.project || '').trim(),
+                    projects: new Set(),
                     zmmTotal: 0,
                     bayQty: 0,
                     unit: r.altUnit || 'Tấm',
@@ -508,7 +509,8 @@ const YardApp = (function () {
             }
             const g = grouped.get(k);
             if (!g.name && r.name) g.name = String(r.name).trim();
-            if (!g.project && r.project) g.project = String(r.project).trim();
+            const proj = String(r.project || '').trim();
+            if (proj) g.projects.add(proj);
             return g;
         };
 
@@ -548,11 +550,13 @@ const YardApp = (function () {
             if (isMb51Diff) mb51DiffCount++;
 
             if (isOverZmm || isUnplaced || isMb51Diff) {
+                const projArr = Array.from(g.projects).sort();
                 items.push({
                     code: g.code,
                     name: g.name,
                     batch: g.batch,
-                    project: g.project,
+                    projects: projArr,
+                    project: projArr.join(' · '),
                     zmmTotal: g.zmmTotal,
                     bayQty: g.bayQty,
                     diff: roundQty(g.bayQty - g.zmmTotal, 3),
@@ -2862,11 +2866,15 @@ const YardApp = (function () {
                 ? `<span class="text-emerald">+${fmt(d.mb51.inQty)}</span> / <span class="text-danger">−${fmt(d.mb51.outQty)}</span> / <b>${fmt(d.mb51.netQty)}</b>`
                 : `<span style="color:#64748b;">0 phát sinh</span>`;
 
+            const projPills = (d.projects && d.projects.length > 0)
+                ? ' · ' + d.projects.map(p => `<span class="y-proj-pill">${escapeHtml(p)}</span>`).join(' ')
+                : '';
+
             return `<div class="y-diff-card ${cardCls}">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
                     <div style="min-width:0;flex:1;">
                         <div class="y-mono" style="font-weight:800;font-size:0.84rem;color:${d.isOverZmm ? '#b91c1c' : '#0f172a'};">${escapeHtml(d.code)} <span style="color:#0f172a;font-family:inherit;">${escapeHtml(d.name)}</span></div>
-                        <div style="font-size:0.73rem;color:#475569;margin-top:2px;">Lô: <b>${escapeHtml(d.batch || '-')}</b>${d.project ? ` · <span class="y-proj-pill">${escapeHtml(d.project)}</span>` : ''}</div>
+                        <div style="font-size:0.73rem;color:#475569;margin-top:2px;display:flex;flex-wrap:wrap;align-items:center;gap:4px;"><span>Lô: <b>${escapeHtml(d.batch || '-')}</b></span>${projPills}</div>
                     </div>
                     ${badgeHtml}
                 </div>
@@ -3237,14 +3245,21 @@ const YardApp = (function () {
 
     function requestSaveBay() {
         if (!activeBayId) return;
-        const overList = [];
+        const byCb = new Map();
         for (let i = 0; i < bayTypes.length; i++) {
             const t = bayTypes[i];
+            if (!t.zmmEnforced) continue;
             const used = bayUsed(i);
-            if (t.zmmEnforced && used > t.maxAllowed) {
+            const k = codeBatchKey(t.tpl);
+            if (!byCb.has(k)) byCb.set(k, { t, used: 0 });
+            byCb.get(k).used += used;
+        }
+        const overList = [];
+        byCb.forEach(({ t, used }) => {
+            if (used > t.maxAllowed) {
                 overList.push({ t, used, over: used - t.maxAllowed });
             }
-        }
+        });
         if (overList.length > 0) {
             const lines = overList.map(({ t, used, over }) =>
                 `- ${t.tpl.code} (Lô ${t.tpl.batch || '-'}): vượt +${over} tờ (ZMM07: ${fmt(t.zmmTotal)}, Tổng bãi: ${fmt(used + t.otherBaysQty)})`
