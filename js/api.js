@@ -56,7 +56,7 @@ const SteelAPI = {
         const apiUrl = getApiUrl();
         if (!apiUrl) return null;
         const sep = apiUrl.includes('?') ? '&' : '?';
-        const url = `${apiUrl}${sep}action=getSteelData${forceRefresh ? '&forceRefresh=1' : ''}&_t=${Date.now()}`;
+        const url = `${apiUrl}${sep}action=getSteelData&scope=mobile${forceRefresh ? '&forceRefresh=1' : ''}&_t=${Date.now()}`;
         const res = await fetch(url, { method: 'GET', redirect: 'follow' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();

@@ -34,6 +34,7 @@ const YardApp = (function () {
     let ticketFilterMode = 'UNFINISHED';
     let ticketDateFilter = 'ALL';
     let ticketProjectFilter = '';
+    let ticketRenderLimit = 40;
     let activeTicketKey = null;
     let ticketDrafts = new Map(); // uniqueKey -> { progQty, colO, colP, manualQty, deductions: [{ loc, code, batch, project, delta }] }
     let activeAllocKey = null;
@@ -46,8 +47,20 @@ const YardApp = (function () {
     let importFilterMode = 'UNFINISHED';
     let importDateFilter = 'ALL';
     let importProjectFilter = '';
+    let importRenderLimit = 40;
     let activeImportKey = null;
     let importDrafts = new Map(); // uniqueKey -> { progQty, colO, colP, additions: [{ loc, code, name, project, batch, delta }] }
+
+    // O(1) Pre-Indexed Lookups (rebuilt once on applyDataset & after local mutations)
+    let idxBayPlates = new Map();          // normBayId -> plateRows[]
+    let idxActualByCodeBatch = new Map();  // "CODE|BATCH" -> { total, byBay: Map, plateTotal, plateByBay: Map, projects: Set, code, name, batch }
+    let idxActualByCode = new Map();       // "CODE" -> { total, groupedRows: [] }
+    let idxZmmByCodeBatch = new Map();     // "CODE|BATCH" -> { found, zmmTotal, plateZmmTotal, unit, projects: Set, code, name, batch }
+    let idxZmmByCode = new Map();          // "CODE" -> total
+    let idxMb51ByCode = new Map();         // "CODE" -> { inQty, outQty, transferQty, netQty, count, rows, _sorted }
+    let idxMb51ByCodeBatch = new Map();    // "CODE|BATCH" -> { inQty, outQty, transferQty, netQty, count, rows, _sorted }
+    let cachedRecon = null;
+    const EMPTY_MB51 = Object.freeze({ inQty: 0, outQty: 0, transferQty: 0, netQty: 0, count: 0, lastDate: '', rows: [] });
 
     // Đối chiếu 3 chiều ZMM07 · MB51 · Bãi
     let diffFilterMode = 'OVER_ZMM';
@@ -109,17 +122,172 @@ const YardApp = (function () {
             }));
         }
 
+        rebuildDataIndexes();
         populateProjectFilters();
         populateMapFilters();
-        renderYardMap();
-        renderDiffTab();
         updateProgressNavBadge();
         updateImportNavBadge();
-        renderTicketList();
-        renderImportList();
-        if (activeBayId && !isDirty) openBay(activeBayId, true);
-        if (activeTicketKey && ticketDrafts.size === 0) renderTicketDetail(activeTicketKey);
-        if (activeImportKey && importDrafts.size === 0) renderImportDetail(activeImportKey);
+
+        // Lazy Tab Rendering: chỉ render tab đang hiển thị ngay lập tức
+        if (activeTab === 'map') renderYardMap();
+        else if (activeTab === 'import') renderImportList();
+        else if (activeTab === 'progress') renderTicketList();
+        else if (activeTab === 'diff') renderDiffTab();
+        else if (activeTab === 'bay' && activeBayId && !isDirty) openBay(activeBayId, true);
+        else if (activeTab === 'ticket' && activeTicketKey && ticketDrafts.size === 0) renderTicketDetail(activeTicketKey);
+        else if (activeTab === 'importDetail' && activeImportKey && importDrafts.size === 0) renderImportDetail(activeImportKey);
+
+        if (activeTab !== 'diff') {
+            setTimeout(updateDiffBadgesOnly, 0);
+        }
+    }
+
+    function rebuildDataIndexes() {
+        idxBayPlates = new Map();
+        idxActualByCodeBatch = new Map();
+        idxActualByCode = new Map();
+        idxZmmByCodeBatch = new Map();
+        idxZmmByCode = new Map();
+        idxMb51ByCode = new Map();
+        idxMb51ByCodeBatch = new Map();
+        cachedRecon = null;
+
+        // 1. Single pass over rawActualInvData
+        const codeGroupMaps = new Map();
+        for (let i = 0; i < rawActualInvData.length; i++) {
+            const r = rawActualInvData[i];
+            const q = parseFloat(r.qty) || 0;
+            if (q <= 0) continue;
+            const normLoc = normalizeLocKey(r.location || '');
+            const isStruct = isStructuralSteelItem(r);
+
+            if (normLoc && !isStruct) {
+                let arr = idxBayPlates.get(normLoc);
+                if (!arr) { arr = []; idxBayPlates.set(normLoc, arr); }
+                arr.push(r);
+            }
+
+            const codeU = String(r.code || '').trim().toUpperCase();
+            if (!codeU) continue;
+            const batchU = String(r.batch || '').trim().toUpperCase();
+            const cb = `${codeU}|${batchU}`;
+            const proj = String(r.project || '').trim();
+
+            let cbRec = idxActualByCodeBatch.get(cb);
+            if (!cbRec) {
+                cbRec = {
+                    total: 0, byBay: new Map(),
+                    plateTotal: 0, plateByBay: new Map(),
+                    projects: new Set(),
+                    code: String(r.code || '').trim(),
+                    name: String(r.name || '').trim(),
+                    batch: String(r.batch || '').trim()
+                };
+                idxActualByCodeBatch.set(cb, cbRec);
+            }
+            cbRec.total = roundQty(cbRec.total + q, 3);
+            if (normLoc) cbRec.byBay.set(normLoc, roundQty((cbRec.byBay.get(normLoc) || 0) + q, 3));
+            if (!isStruct) {
+                cbRec.plateTotal = roundQty(cbRec.plateTotal + q, 3);
+                const locKey = normLoc || 'KHÁC';
+                cbRec.plateByBay.set(locKey, roundQty((cbRec.plateByBay.get(locKey) || 0) + q, 3));
+                if (!cbRec.name && r.name) cbRec.name = String(r.name).trim();
+                if (proj) cbRec.projects.add(proj);
+            }
+
+            let cRec = idxActualByCode.get(codeU);
+            if (!cRec) {
+                cRec = { total: 0, groupedRows: [] };
+                idxActualByCode.set(codeU, cRec);
+                codeGroupMaps.set(codeU, new Map());
+            }
+            cRec.total = roundQty(cRec.total + q, 3);
+            if (normLoc) {
+                const gm = codeGroupMaps.get(codeU);
+                const gk = `${normLoc}|${batchU}|${proj.toUpperCase()}`;
+                let gr = gm.get(gk);
+                if (!gr) {
+                    gr = { location: normLoc, batch: String(r.batch || '').trim(), project: proj, qty: 0 };
+                    gm.set(gk, gr);
+                    cRec.groupedRows.push(gr);
+                }
+                gr.qty = roundQty(gr.qty + q, 3);
+            }
+        }
+
+        // 2. Single pass over rawInvData (ZMM07)
+        for (let i = 0; i < rawInvData.length; i++) {
+            const r = rawInvData[i];
+            const codeU = String(r.code || '').trim().toUpperCase();
+            if (!codeU) continue;
+            const altQ = parseFloat(r.altQty) || 0;
+            const kgQ = parseFloat(r.qty) || 0;
+            const q = altQ > 0 ? altQ : kgQ;
+            const batchU = String(r.batch || '').trim().toUpperCase();
+            const cb = `${codeU}|${batchU}`;
+            const isStruct = isStructuralSteelItem(r);
+
+            let zRec = idxZmmByCodeBatch.get(cb);
+            if (!zRec) {
+                zRec = {
+                    found: true,
+                    zmmTotal: 0,
+                    plateZmmTotal: 0,
+                    unit: r.altUnit || 'Tấm',
+                    projects: new Set(),
+                    code: String(r.code || '').trim(),
+                    name: String(r.name || '').trim(),
+                    batch: String(r.batch || '').trim()
+                };
+                idxZmmByCodeBatch.set(cb, zRec);
+            }
+            zRec.zmmTotal = roundQty(zRec.zmmTotal + q, 3);
+            if (r.altUnit) zRec.unit = r.altUnit;
+            if (!isStruct && q > 0) {
+                zRec.plateZmmTotal = roundQty(zRec.plateZmmTotal + q, 3);
+                if (!zRec.name && r.name) zRec.name = String(r.name).trim();
+                const proj = String(r.project || '').trim();
+                if (proj) zRec.projects.add(proj);
+            }
+
+            idxZmmByCode.set(codeU, roundQty((idxZmmByCode.get(codeU) || 0) + q, 3));
+        }
+
+        // 3. Single pass over rawTransData (MB51)
+        const addMb51 = (map, key, r, kind, uQty) => {
+            let b = map.get(key);
+            if (!b) {
+                b = { inQty: 0, outQty: 0, transferQty: 0, netQty: 0, count: 0, lastDate: '', rows: [], _sorted: false };
+                map.set(key, b);
+            }
+            if (kind === 'transfer') b.transferQty = roundQty(b.transferQty + uQty, 3);
+            else if (kind === 'out') b.outQty = roundQty(b.outQty + uQty, 3);
+            else b.inQty = roundQty(b.inQty + uQty, 3);
+            b.netQty = roundQty(b.inQty - b.outQty, 3);
+            b.count++;
+            b.rows.push(r);
+        };
+
+        for (let i = 0; i < rawTransData.length; i++) {
+            const r = rawTransData[i];
+            const codeU = String(r.code || '').trim().toUpperCase();
+            if (!codeU) continue;
+            const altQ = parseFloat(r.altQty) || 0;
+            const kgQ = parseFloat(r.qty) || 0;
+            const altU = String(r.altUnit || '').trim().toUpperCase();
+            const uQty = (Math.abs(altQ) > 0 && altU !== 'KG') ? Math.abs(altQ) : Math.abs(kgQ);
+            const tStr = String(r.type || '').trim();
+            let kind = 'in';
+            if (tStr === 'Điều chuyển') kind = 'transfer';
+            else if (tStr === 'Xuất' || altQ < 0 || kgQ < 0) kind = 'out';
+
+            const rowObj = { ...r, _kind: kind, _uQty: roundQty(uQty, 3), _ts: -1 };
+            addMb51(idxMb51ByCode, codeU, rowObj, kind, uQty);
+            const specU = String(r.spec || '').trim().toUpperCase();
+            if (specU) {
+                addMb51(idxMb51ByCodeBatch, `${codeU}|${specU}`, rowObj, kind, uQty);
+            }
+        }
     }
 
     async function persistCache() {
@@ -326,36 +494,20 @@ const YardApp = (function () {
         if (!enforced || !item || !item.code) {
             return { enforced: false, found: true, zmmTotal: Infinity, allocatedAll: 0, allocatedOtherBays: 0, maxForBay: Infinity, unit: 'Tấm' };
         }
-        // Gộp tổng ZMM07 & Tồn Bãi theo (Mã VT + Lô) trên TẤT CẢ dự án dùng chung loại thép này
-        const zmmRows = rawInvData.filter(r => zmmMatches(r, item, false));
-        let zmmTotal = 0;
-        let unit = 'Tấm';
-        zmmRows.forEach(r => {
-            const altQ = parseFloat(r.altQty) || 0;
-            const kgQ = parseFloat(r.qty) || 0;
-            zmmTotal += (altQ > 0 ? altQ : kgQ);
-            if (r.altUnit) unit = r.altUnit;
-        });
-        zmmTotal = roundQty(zmmTotal, 3);
-
+        // O(1) lookup: Gộp tổng ZMM07 & Tồn Bãi theo (Mã VT + Lô) trên TẤT CẢ dự án dùng chung
+        const cb = codeBatchKey(item);
+        const zRec = idxZmmByCodeBatch.get(cb);
+        const aRec = idxActualByCodeBatch.get(cb);
+        const zmmTotal = zRec ? zRec.zmmTotal : 0;
+        const unit = zRec ? zRec.unit : 'Tấm';
+        const allocatedAll = aRec ? aRec.total : 0;
         const normExcl = excludeBayLoc ? normalizeLocKey(excludeBayLoc) : null;
-        let allocatedAll = 0;
-        let allocatedOtherBays = 0;
-        rawActualInvData.forEach(r => {
-            if (!zmmMatches(r, item, false)) return;
-            const q = parseFloat(r.qty) || 0;
-            if (q <= 0) return;
-            allocatedAll += q;
-            if (!normExcl || normalizeLocKey(r.location) !== normExcl) {
-                allocatedOtherBays += q;
-            }
-        });
-        allocatedAll = roundQty(allocatedAll, 3);
-        allocatedOtherBays = roundQty(allocatedOtherBays, 3);
+        const inExclBay = (aRec && normExcl) ? (aRec.byBay.get(normExcl) || 0) : 0;
+        const allocatedOtherBays = roundQty(Math.max(0, allocatedAll - inExclBay), 3);
 
         return {
             enforced: true,
-            found: zmmRows.length > 0,
+            found: !!zRec,
             zmmTotal,
             allocatedAll,
             allocatedOtherBays,
@@ -364,91 +516,48 @@ const YardApp = (function () {
         };
     }
 
-    // ==================== MB51 INDEXING & 3-WAY RECONCILIATION ====================
-    function getMb51Stats(code, batch = '') {
+    // ==================== MB51 INDEXING & 3-WAY RECONCILIATION (O(1)) ====================
+    function getMb51Stats(code, batch = '', sortRows = false) {
         const tc = String(code || '').trim().toUpperCase();
         const tb = String(batch || '').trim().toUpperCase();
-        if (!tc || rawTransData.length === 0) {
-            return { inQty: 0, outQty: 0, transferQty: 0, netQty: 0, count: 0, lastDate: '', rows: [] };
+        if (!tc || rawTransData.length === 0) return EMPTY_MB51;
+        const bucket = tb ? idxMb51ByCodeBatch.get(`${tc}|${tb}`) : idxMb51ByCode.get(tc);
+        if (!bucket) return EMPTY_MB51;
+        if (sortRows && !bucket._sorted) {
+            for (let i = 0; i < bucket.rows.length; i++) {
+                if (bucket.rows[i]._ts < 0) {
+                    const dt = parseVnDate(bucket.rows[i].date);
+                    bucket.rows[i]._ts = dt ? dt.getTime() : 0;
+                }
+            }
+            bucket.rows.sort((a, b) => b._ts - a._ts);
+            bucket.lastDate = bucket.rows.length > 0 ? (bucket.rows[0].date || '') : '';
+            bucket._sorted = true;
         }
-        const matched = [];
-        let inQty = 0, outQty = 0, transferQty = 0;
-
-        rawTransData.forEach(r => {
-            if (String(r.code || '').trim().toUpperCase() !== tc) return;
-            if (tb) {
-                const rs = String(r.spec || '').trim().toUpperCase();
-                if (rs !== tb) return;
-            }
-            const altQ = parseFloat(r.altQty) || 0;
-            const kgQ = parseFloat(r.qty) || 0;
-            const altU = String(r.altUnit || '').trim().toUpperCase();
-            const uQty = (Math.abs(altQ) > 0 && altU !== 'KG') ? Math.abs(altQ) : Math.abs(kgQ);
-            const tStr = String(r.type || '').trim();
-            let kind = 'in';
-            if (tStr === 'Điều chuyển') {
-                kind = 'transfer';
-                transferQty += uQty;
-            } else if (tStr === 'Xuất' || altQ < 0 || kgQ < 0) {
-                kind = 'out';
-                outQty += uQty;
-            } else {
-                kind = 'in';
-                inQty += uQty;
-            }
-            const dt = parseVnDate(r.date);
-            matched.push({
-                ...r,
-                _kind: kind,
-                _uQty: roundQty(uQty, 3),
-                _ts: dt ? dt.getTime() : 0
-            });
-        });
-
-        matched.sort((a, b) => b._ts - a._ts);
-        inQty = roundQty(inQty, 3);
-        outQty = roundQty(outQty, 3);
-        transferQty = roundQty(transferQty, 3);
-        return {
-            inQty,
-            outQty,
-            transferQty,
-            netQty: roundQty(inQty - outQty, 3),
-            count: matched.length,
-            lastDate: matched.length > 0 ? (matched[0].date || '') : '',
-            rows: matched
-        };
+        return bucket;
     }
 
     function getCodeZmmTotal(code, batch = '') {
         const tc = String(code || '').trim().toUpperCase();
         const tb = String(batch || '').trim().toUpperCase();
         if (!tc || rawInvData.length === 0) return 0;
-        let rows = rawInvData.filter(r => String(r.code || '').trim().toUpperCase() === tc && (!tb || String(r.batch || '').trim().toUpperCase() === tb));
-        if (tb && rows.length === 0) {
-            rows = rawInvData.filter(r => String(r.code || '').trim().toUpperCase() === tc);
+        if (tb) {
+            const zRec = idxZmmByCodeBatch.get(`${tc}|${tb}`);
+            if (zRec) return zRec.zmmTotal;
         }
-        let sum = 0;
-        rows.forEach(r => {
-            const altQ = parseFloat(r.altQty) || 0;
-            const kgQ = parseFloat(r.qty) || 0;
-            sum += (altQ > 0 ? altQ : kgQ);
-        });
-        return roundQty(sum, 3);
+        return idxZmmByCode.get(tc) || 0;
     }
 
     function getCodeActualTotal(code, batch = '') {
         const tc = String(code || '').trim().toUpperCase();
         const tb = String(batch || '').trim().toUpperCase();
         if (!tc || rawActualInvData.length === 0) return 0;
-        let sum = 0;
-        rawActualInvData.forEach(r => {
-            if (String(r.code || '').trim().toUpperCase() !== tc) return;
-            if (tb && String(r.batch || '').trim().toUpperCase() !== tb) return;
-            const q = parseFloat(r.qty) || 0;
-            if (q > 0) sum += q;
-        });
-        return roundQty(sum, 3);
+        if (tb) {
+            const aRec = idxActualByCodeBatch.get(`${tc}|${tb}`);
+            return aRec ? aRec.total : 0;
+        }
+        const cRec = idxActualByCode.get(tc);
+        return cRec ? cRec.total : 0;
     }
 
     function parseSavedAllocMap(colStr) {
@@ -490,79 +599,48 @@ const YardApp = (function () {
     }
 
     function computeThreeWayReconciliation() {
-        const grouped = new Map();
-        const ensure = (r) => {
-            // Gộp theo (Mã VT + Lô) trên tất cả các dự án dùng chung
-            const k = codeBatchKey(r);
-            if (!grouped.has(k)) {
-                grouped.set(k, {
-                    key: k,
-                    code: String(r.code || '').trim(),
-                    name: String(r.name || '').trim(),
-                    batch: String(r.batch || '').trim(),
-                    projects: new Set(),
-                    zmmTotal: 0,
-                    bayQty: 0,
-                    unit: r.altUnit || 'Tấm',
-                    bays: new Map()
-                });
-            }
-            const g = grouped.get(k);
-            if (!g.name && r.name) g.name = String(r.name).trim();
-            const proj = String(r.project || '').trim();
-            if (proj) g.projects.add(proj);
-            return g;
-        };
-
-        rawInvData.forEach(r => {
-            if (isStructuralSteelItem(r) || !r.code) return;
-            const altQ = parseFloat(r.altQty) || 0;
-            const kgQ = parseFloat(r.qty) || 0;
-            const q = altQ > 0 ? altQ : kgQ;
-            if (q <= 0) return;
-            const g = ensure(r);
-            g.zmmTotal = roundQty(g.zmmTotal + q, 3);
-            if (r.altUnit) g.unit = r.altUnit;
-        });
-
-        rawActualInvData.forEach(r => {
-            if (isStructuralSteelItem(r) || !r.code) return;
-            const q = parseFloat(r.qty) || 0;
-            if (q <= 0) return;
-            const g = ensure(r);
-            g.bayQty = roundQty(g.bayQty + q, 3);
-            const loc = normalizeLocKey(r.location || 'KHÁC');
-            g.bays.set(loc, roundQty((g.bays.get(loc) || 0) + q, 3));
-        });
+        if (cachedRecon) return cachedRecon;
+        const allKeys = new Set();
+        idxZmmByCodeBatch.forEach((v, k) => { if (v.plateZmmTotal > 0) allKeys.add(k); });
+        idxActualByCodeBatch.forEach((v, k) => { if (v.plateTotal > 0) allKeys.add(k); });
 
         const items = [];
         let overZmmCount = 0, unplacedCount = 0, mb51DiffCount = 0;
 
-        grouped.forEach(g => {
-            const mb51 = getMb51Stats(g.code, g.batch);
-            const isOverZmm = rawInvData.length > 0 && g.bayQty > g.zmmTotal + 0.001;
-            const isUnplaced = rawInvData.length > 0 && g.zmmTotal > g.bayQty + 0.001;
+        allKeys.forEach(k => {
+            const zRec = idxZmmByCodeBatch.get(k);
+            const aRec = idxActualByCodeBatch.get(k);
+            const code = (zRec && zRec.code) || (aRec && aRec.code) || '';
+            const name = (zRec && zRec.name) || (aRec && aRec.name) || '';
+            const batch = (zRec && zRec.batch) || (aRec && aRec.batch) || '';
+            const zmmTotal = zRec ? zRec.plateZmmTotal : 0;
+            const bayQty = aRec ? aRec.plateTotal : 0;
+            const unit = (zRec && zRec.unit) || 'Tấm';
+            const mb51 = getMb51Stats(code, batch, false);
+
+            const isOverZmm = rawInvData.length > 0 && bayQty > zmmTotal + 0.001;
+            const isUnplaced = rawInvData.length > 0 && zmmTotal > bayQty + 0.001;
             const isMb51Diff = rawTransData.length > 0 && mb51.count > 0 && (
-                Math.abs(g.zmmTotal - mb51.netQty) > 0.001 || Math.abs(g.bayQty - mb51.netQty) > 0.001
+                Math.abs(zmmTotal - mb51.netQty) > 0.001 || Math.abs(bayQty - mb51.netQty) > 0.001
             );
             if (isOverZmm) overZmmCount++;
             if (isUnplaced) unplacedCount++;
             if (isMb51Diff) mb51DiffCount++;
 
             if (isOverZmm || isUnplaced || isMb51Diff) {
-                const projArr = Array.from(g.projects).sort();
+                const projs = new Set();
+                if (zRec) zRec.projects.forEach(p => projs.add(p));
+                if (aRec) aRec.projects.forEach(p => projs.add(p));
+                const projArr = Array.from(projs).sort();
                 items.push({
-                    code: g.code,
-                    name: g.name,
-                    batch: g.batch,
+                    code, name, batch,
                     projects: projArr,
                     project: projArr.join(' · '),
-                    zmmTotal: g.zmmTotal,
-                    bayQty: g.bayQty,
-                    diff: roundQty(g.bayQty - g.zmmTotal, 3),
-                    unplacedQty: roundQty(Math.max(0, g.zmmTotal - g.bayQty), 3),
-                    unit: g.unit,
-                    bays: Array.from(g.bays.entries()),
+                    zmmTotal, bayQty,
+                    diff: roundQty(bayQty - zmmTotal, 3),
+                    unplacedQty: roundQty(Math.max(0, zmmTotal - bayQty), 3),
+                    unit,
+                    bays: aRec ? Array.from(aRec.plateByBay.entries()) : [],
                     mb51,
                     isOverZmm,
                     isUnplaced,
@@ -575,7 +653,21 @@ const YardApp = (function () {
             if (a.isOverZmm !== b.isOverZmm) return a.isOverZmm ? -1 : 1;
             return Math.abs(b.diff) - Math.abs(a.diff);
         });
-        return { items, overZmmCount, unplacedCount, mb51DiffCount };
+        cachedRecon = { items, overZmmCount, unplacedCount, mb51DiffCount };
+        return cachedRecon;
+    }
+
+    function updateDiffBadgesOnly() {
+        const recon = computeThreeWayReconciliation();
+        const hdrBtn = document.getElementById('yHeaderDiffBtn');
+        const hdrCnt = document.getElementById('yHeaderDiffCnt');
+        const navBadge = document.getElementById('yNavDiffBadge');
+        if (hdrBtn) hdrBtn.style.display = recon.overZmmCount > 0 ? 'inline-flex' : 'none';
+        if (hdrCnt) hdrCnt.textContent = `Lệch ${recon.overZmmCount}`;
+        if (navBadge) {
+            navBadge.textContent = recon.overZmmCount;
+            navBadge.style.display = recon.overZmmCount > 0 ? 'inline-flex' : 'none';
+        }
     }
 
     function computeYardZmmDiscrepancies() {
@@ -583,8 +675,7 @@ const YardApp = (function () {
     }
 
     function getPlateItemsOfBay(bayId) {
-        const norm = normalizeLocKey(bayId);
-        return rawActualInvData.filter(r => normalizeLocKey(r.location) === norm && !isStructuralSteelItem(r) && (parseFloat(r.qty) || 0) > 0);
+        return idxBayPlates.get(normalizeLocKey(bayId)) || [];
     }
 
     // ==================== NAVIGATION ====================
@@ -1286,11 +1377,11 @@ const YardApp = (function () {
             });
             pendingQuickClearPayload = null;
             clearDraft('bays', normLoc);
+            rebuildDataIndexes();
             await persistCache();
             openBay(normLoc, true);
             populateMapFilters();
-            renderYardMap();
-            renderDiffTab();
+            setTimeout(updateDiffBadgesOnly, 0);
             toast(res.mode === 'LIVE'
                 ? `Đã xuất nhanh / clear ${fmt(total)} tờ khỏi Ô ${normLoc} lên Google Sheet!`
                 : `Đã xuất nhanh / clear ${fmt(total)} tờ khỏi Ô ${normLoc} cục bộ!`, 'success');
@@ -1681,6 +1772,7 @@ const YardApp = (function () {
 
     function setImportFilter(mode, btnEl) {
         importFilterMode = mode;
+        importRenderLimit = 40;
         document.querySelectorAll('#yImportFilterPills .y-fpill').forEach(b => b.classList.remove('is-active'));
         if (btnEl) btnEl.classList.add('is-active');
         renderImportList();
@@ -1688,6 +1780,7 @@ const YardApp = (function () {
 
     function setImportDateFilter(mode, btnEl) {
         importDateFilter = mode;
+        importRenderLimit = 40;
         document.querySelectorAll('#yImportDatePills .y-dpill').forEach(b => b.classList.remove('is-active'));
         if (btnEl) btnEl.classList.add('is-active');
         renderImportList();
@@ -1695,6 +1788,12 @@ const YardApp = (function () {
 
     function setImportProjectFilter(val) {
         importProjectFilter = val || '';
+        importRenderLimit = 40;
+        renderImportList();
+    }
+
+    function loadMoreImports() {
+        importRenderLimit += 40;
         renderImportList();
     }
 
@@ -1754,7 +1853,7 @@ const YardApp = (function () {
             listEl.innerHTML = `<div class="y-card text-center y-help-text" style="padding:24px 12px;">Không có phiếu nhập thép nào khớp điều kiện.</div>`;
             return;
         }
-        listEl.innerHTML = groups.slice(0, 120).map(g => {
+        listEl.innerHTML = groups.slice(0, importRenderLimit).map(g => {
             const isDone = !g.hasMissing;
             const pct = g.totalQty > 0 ? Math.min(100, Math.round((g.totalProgQty / g.totalQty) * 100)) : (isDone ? 100 : 0);
             let cls = '';
@@ -1776,7 +1875,9 @@ const YardApp = (function () {
                     <span style="color:#0284c7;">Xếp vào bãi <i class="fa-solid fa-chevron-right"></i></span>
                 </div>
             </div>`;
-        }).join('');
+        }).join('') + (groups.length > importRenderLimit
+            ? `<button type="button" class="y-btn-ghost w-100 mt-1" onclick="YardApp.loadMoreImports()">Xem thêm (${groups.length - importRenderLimit} phiếu nữa)...</button>`
+            : '');
     }
 
     function openImportDetail(groupKey) {
@@ -2057,11 +2158,12 @@ const YardApp = (function () {
 
             importDrafts.clear();
             if (activeImportKey) clearDraft('imports', activeImportKey);
+            rebuildDataIndexes();
             await persistCache();
             updateImportNavBadge();
-            renderYardMap();
-            renderDiffTab();
+            populateMapFilters();
             renderImportDetail(activeImportKey);
+            setTimeout(updateDiffBadgesOnly, 0);
             toast(res.mode === 'LIVE' ? 'Đã lưu Phiếu Nhập & cộng vào Tồn Thực Tế trên Google Sheet!' : 'Đã lưu nhập thép cục bộ!', 'success');
         } catch (err) {
             toast('Lưu nhập thép thất bại: ' + err.message, 'danger');
@@ -2113,6 +2215,7 @@ const YardApp = (function () {
 
     function setTicketFilter(mode, btnEl) {
         ticketFilterMode = mode;
+        ticketRenderLimit = 40;
         document.querySelectorAll('#yTicketFilterPills .y-fpill').forEach(b => b.classList.remove('is-active'));
         if (btnEl) btnEl.classList.add('is-active');
         renderTicketList();
@@ -2120,6 +2223,7 @@ const YardApp = (function () {
 
     function setTicketDateFilter(mode, btnEl) {
         ticketDateFilter = mode;
+        ticketRenderLimit = 40;
         document.querySelectorAll('#yTicketDatePills .y-dpill').forEach(b => b.classList.remove('is-active'));
         if (btnEl) btnEl.classList.add('is-active');
         renderTicketList();
@@ -2127,6 +2231,12 @@ const YardApp = (function () {
 
     function setTicketProjectFilter(val) {
         ticketProjectFilter = val || '';
+        ticketRenderLimit = 40;
+        renderTicketList();
+    }
+
+    function loadMoreTickets() {
+        ticketRenderLimit += 40;
         renderTicketList();
     }
 
@@ -2172,7 +2282,7 @@ const YardApp = (function () {
             listEl.innerHTML = `<div class="y-card text-center y-help-text" style="padding:24px 12px;">Không có phiếu cấp thép nào khớp điều kiện.</div>`;
             return;
         }
-        listEl.innerHTML = groups.slice(0, 120).map(g => {
+        listEl.innerHTML = groups.slice(0, ticketRenderLimit).map(g => {
             const isDone = !g.hasMissing;
             const pct = g.totalQty > 0 ? Math.min(100, Math.round((g.totalProgQty / g.totalQty) * 100)) : (isDone ? 100 : 0);
             let cls = '';
@@ -2194,7 +2304,9 @@ const YardApp = (function () {
                     <span class="text-brand">Xuất thép <i class="fa-solid fa-chevron-right"></i></span>
                 </div>
             </div>`;
-        }).join('');
+        }).join('') + (groups.length > ticketRenderLimit
+            ? `<button type="button" class="y-btn-ghost w-100 mt-1" onclick="YardApp.loadMoreTickets()">Xem thêm (${groups.length - ticketRenderLimit} phiếu nữa)...</button>`
+            : '');
     }
 
     function openTicketDetail(groupKey) {
@@ -2213,19 +2325,8 @@ const YardApp = (function () {
 
     function getGroupedActualStockForCode(code) {
         const tc = String(code || '').trim().toUpperCase();
-        const map = new Map();
-        (rawActualInvData || []).forEach(s => {
-            if (String(s.code || '').trim().toUpperCase() !== tc) return;
-            const loc = String(s.location || '').trim();
-            const q = parseFloat(s.qty) || 0;
-            if (!loc || q <= 0) return;
-            const batch = String(s.batch || '').trim();
-            const project = String(s.project || '').trim();
-            const k = `${normalizeLocKey(loc)}|${batch.toUpperCase()}|${project.toUpperCase()}`;
-            if (!map.has(k)) map.set(k, { location: normalizeLocKey(loc), batch, project, qty: 0 });
-            map.get(k).qty = roundQty(map.get(k).qty + q, 3);
-        });
-        return Array.from(map.values());
+        const cRec = idxActualByCode.get(tc);
+        return cRec ? cRec.groupedRows : [];
     }
 
     function renderTicketDetail(groupKey) {
@@ -2790,11 +2891,12 @@ const YardApp = (function () {
 
             ticketDrafts.clear();
             if (activeTicketKey) clearDraft('tickets', activeTicketKey);
+            rebuildDataIndexes();
             await persistCache();
             updateProgressNavBadge();
-            renderYardMap();
-            renderDiffTab();
+            populateMapFilters();
             renderTicketDetail(activeTicketKey);
+            setTimeout(updateDiffBadgesOnly, 0);
             toast(res.mode === 'LIVE' ? 'Đã lưu Tiến Độ & trừ Tồn Thực Tế trên Google Sheet!' : 'Đã lưu cục bộ thành công!', 'success');
         } catch (err) {
             toast('Lưu tiến độ thất bại: ' + err.message, 'danger');
@@ -3144,11 +3246,11 @@ const YardApp = (function () {
                 payload: { op: 'syncBay', syncLocs: [{ loc: normSrc, items: srcRows }, { loc: normDst, items: dstRows }] }
             });
             pendingTransferPayload = null;
+            rebuildDataIndexes();
             await persistCache();
             openBay(normSrc, true);
             populateMapFilters();
-            renderYardMap();
-            renderDiffTab();
+            setTimeout(updateDiffBadgesOnly, 0);
             toast(res.mode === 'LIVE'
                 ? `Đã chuyển ${fmt(qty)} tờ ${tpl.code} từ ${normSrc} → ${normDst} lên Google Sheet!`
                 : `Đã chuyển ${fmt(qty)} tờ ${tpl.code} từ ${normSrc} → ${normDst} cục bộ!`, 'success');
@@ -3192,7 +3294,7 @@ const YardApp = (function () {
         if (!headEl || !bodyEl) return;
 
         const scopeBatch = mb51SheetState.sameBatchOnly ? mb51SheetState.batch : '';
-        const st = getMb51Stats(mb51SheetState.code, scopeBatch);
+        const st = getMb51Stats(mb51SheetState.code, scopeBatch, true);
         const zmmTotal = getCodeZmmTotal(mb51SheetState.code, scopeBatch);
         const bayTotal = getCodeActualTotal(mb51SheetState.code, scopeBatch);
 
@@ -3329,13 +3431,13 @@ const YardApp = (function () {
             const res = await SteelAPI.postAction('saveActualInvAction', {
                 payload: { op: 'syncBay', syncLocs: [{ loc: locName, items: bayAllRows }] }
             });
+            rebuildDataIndexes();
             await persistCache();
             clearDraft('bays', locName);
             isDirty = false;
             updateStickySaveBar();
             populateMapFilters();
-            renderYardMap();
-            renderDiffTab();
+            setTimeout(updateDiffBadgesOnly, 0);
             toast(res.mode === 'LIVE' ? `Đã lưu Ô ${locName} lên Google Sheet (Kho 3D đã tự cập nhật)!` : `Đã lưu Ô ${locName} cục bộ!`, 'success');
         } catch (err) {
             toast('Lưu thất bại: ' + err.message, 'danger');
@@ -3389,8 +3491,8 @@ const YardApp = (function () {
         openBay, closeBayEditor, addPlates, addCustomPlates, adjustRun, moveRun, removeRun, clearBayStack, trimBayToZmm07,
         openQuickClearSheet, closeQuickClearSheet, stepQuickClear, fillQuickClearRow, fillQuickClearAll, recalcQuickClear, confirmQuickClear,
         openSteelPicker, closeSteelPicker, onPickerProjChange, onPickerThickChange, onPickerAvailChange, renderSteelPickerResults, pickMasterBatch,
-        setImportFilter, setImportDateFilter, setImportProjectFilter, onImportQuickPick, renderImportList, openImportDetail, closeImportDetail, filterImportItems, onImportNoteSelect, onImportNoteChange, openImportAllocSheet, requestSaveImport,
-        setTicketFilter, setTicketDateFilter, setTicketProjectFilter, onTicketQuickPick, renderTicketList, openTicketDetail, closeTicketDetail, filterTicketItems, onTicketColOSelect, onTicketColOChange,
+        setImportFilter, setImportDateFilter, setImportProjectFilter, loadMoreImports, onImportQuickPick, renderImportList, openImportDetail, closeImportDetail, filterImportItems, onImportNoteSelect, onImportNoteChange, openImportAllocSheet, requestSaveImport,
+        setTicketFilter, setTicketDateFilter, setTicketProjectFilter, loadMoreTickets, onTicketQuickPick, renderTicketList, openTicketDetail, closeTicketDetail, filterTicketItems, onTicketColOSelect, onTicketColOChange,
         openAllocSheet, closeAllocSheet, stepAlloc, fillAllocRow, recalcAllocSheet, confirmAllocSheet, onAllocExtraLocChange, addAllocExtraRow, removeAllocExtraRow, refreshAllocExtraDropdowns, requestSaveProgress,
         setDiffFilter, copyDiffZaloReport, copyBayZaloReport,
         openTransferSheet, closeTransferSheet, onTransferChange, stepTransferQty, fillTransferAll, confirmTransferSheet,

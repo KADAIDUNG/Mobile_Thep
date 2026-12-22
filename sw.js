@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ddc-nhapbai-mobile-v16';
+const CACHE_NAME = 'ddc-nhapbai-mobile-v17';
 const SHELL_ASSETS = [
   './',
   './index.html',
